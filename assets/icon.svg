@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="112 131 288 255" width="512" height="512">
+  <title>PlugFS</title>
+  <defs><clipPath id="folder"><path d="M126 145H209Q225 145 236 158L265 192Q274 202 288 202H346Q386 202 386 242V327Q386 367 346 367H166Q126 367 126 327Z"/></clipPath></defs>
+  <path fill="#FFC107" d="M209 166H338Q373 166 373 201V320H209Z"/>
+  <path fill="#FF7900" d="M166 145H209Q225 145 236 158L265 192Q274 202 288 202H346Q386 202 386 242V327Q386 367 346 367H166Q126 367 126 327V185Q126 145 166 145Z"/>
+  <g clip-path="url(#folder)" fill="#FFF4E5">
+    <rect x="203" y="211" width="18" height="47" rx="9"/><rect x="243" y="211" width="18" height="47" rx="9"/>
+    <path d="M190 245H274Q282 245 282 253V266Q282 305 232 305Q182 305 182 266V253Q182 245 190 245Z"/>
+    <path d="M232 299C232 321 223 333 202 333H198C177 333 166 348 161 370M229 372C263 370 280 329 309 310" fill="none" stroke="#FFF4E5" stroke-width="15" stroke-linecap="round"/>
+    <circle cx="328" cy="301" r="26"/><circle cx="328" cy="301" r="14" fill="#FFB800"/>
+  </g>
+</svg>
