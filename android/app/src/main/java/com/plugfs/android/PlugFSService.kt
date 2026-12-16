@@ -9,6 +9,14 @@ import android.content.Intent
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.os.Environment
 import android.os.IBinder
 import android.provider.MediaStore
@@ -23,31 +31,43 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import kotlin.concurrent.thread
 
-class AccessoryService : Service() {
+class PlugFSService : Service() {
     @Volatile private var running = false
     private var worker: Thread? = null
+    @Volatile private var descriptor: ParcelFileDescriptor? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var activeAccessory: UsbAccessory? = null
+    private val detached = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == UsbManager.ACTION_USB_ACCESSORY_DETACHED && intent.usbAccessory() == activeAccessory) disconnect()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        registerReceiver(detached, IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED))
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        createChannel()
+        startForeground(NOTIFICATION_ID, notification("Connecting"))
+        if (intent?.action == ACTION_DISCONNECT) { disconnect(); return START_NOT_STICKY }
         val accessory = intent?.usbAccessory()
         val manager = getSystemService(USB_SERVICE) as UsbManager
-        if (accessory == null || !manager.hasPermission(accessory)) {
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
-        val descriptor = manager.openAccessory(accessory)
-        if (descriptor == null) {
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
+        if (accessory == null || !manager.hasPermission(accessory)) { stopIfIdle(startId); return START_NOT_STICKY }
+        synchronized(this) { if (worker?.isAlive == true) return START_NOT_STICKY }
+        val opened = try { manager.openAccessory(accessory) } catch (_: SecurityException) { null }
+        if (opened == null) { stopIfIdle(startId); return START_NOT_STICKY }
+        descriptor = opened
+        activeAccessory = accessory
         Log.i(TAG, "Accessory opened; starting PlugFS protocol loop")
-        createChannel()
-        startForeground(1, notification())
+        updateNotification("USB accessory connected")
         running = true
         worker = thread(name = "plugfs-accessory") {
             var upload: UploadSession? = null
             try {
-                val input = FileInputStream(descriptor.fileDescriptor)
-                val output = FileOutputStream(descriptor.fileDescriptor)
+                val input = FileInputStream(opened.fileDescriptor)
+                val output = FileOutputStream(opened.fileDescriptor)
                 val buffer = ByteArray(MAX_FRAME_SIZE + HEADER_SIZE)
                 var buffered = 0
                 while (running) {
@@ -71,8 +91,8 @@ class AccessoryService : Service() {
                 Log.i(TAG, "Accessory stream closed", error)
             } finally {
                 upload?.let(::abortUpload)
-                descriptor.close()
-                stopSelf()
+                runCatching { opened.close() }
+                handler.post { if (descriptor === opened) { descriptor = null; activeAccessory = null; stopSelf() } }
             }
         }
         return START_NOT_STICKY
@@ -81,6 +101,10 @@ class AccessoryService : Service() {
     override fun onDestroy() {
         running = false
         worker?.interrupt()
+        runCatching { descriptor?.close() }
+        descriptor = null
+        activeAccessory = null
+        unregisterReceiver(detached)
         super.onDestroy()
     }
 
@@ -96,6 +120,7 @@ class AccessoryService : Service() {
             return try {
                 val session = beginUpload(payload)
                 Log.i(TAG, "Receiving ${session.name} (${session.expectedSize} bytes)")
+                updateUploadNotification(session, force = true)
                 writeFrame(output, READY.toByteArray(StandardCharsets.UTF_8))
                 session
             } catch (error: IOException) {
@@ -108,6 +133,7 @@ class AccessoryService : Service() {
             return try {
                 finishUpload(upload)
                 Log.i(TAG, "Saved ${upload.name} (${upload.written} bytes) to Downloads/PlugFS")
+                updateNotification("USB accessory connected")
                 writeFrame(output, "OK\t${upload.written}".toByteArray(StandardCharsets.UTF_8))
                 null
             } catch (error: IOException) {
@@ -119,6 +145,7 @@ class AccessoryService : Service() {
 
         return try {
             appendUpload(upload, payload)
+            updateUploadNotification(upload)
             upload
         } catch (error: IOException) {
             abortUpload(upload)
@@ -206,11 +233,37 @@ class AccessoryService : Service() {
         }
     }
 
-    private fun notification(): Notification = Notification.Builder(this, CHANNEL)
+    private fun disconnect() { running = false; worker?.interrupt(); runCatching { descriptor?.close() }; stopSelf() }
+
+    private fun stopIfIdle(startId: Int) {
+        if (worker?.isAlive != true) stopSelf(startId)
+    }
+
+    private fun updateUploadNotification(upload: UploadSession, force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && upload.written != upload.expectedSize && now - upload.lastNotificationAt < 1000) return
+        upload.lastNotificationAt = now
+        val percent = if (upload.expectedSize == 0L) 100 else
+            ((upload.written.toDouble() / upload.expectedSize) * 100).toInt().coerceIn(0, 100)
+        updateNotification("Receiving ${upload.name} · $percent%", percent)
+    }
+
+    private fun updateNotification(text: String, progress: Int? = null) {
+        handler.post { if (running) startForeground(NOTIFICATION_ID, notification(text, progress)) }
+    }
+
+    private fun notification(text: String, progress: Int? = null): Notification {
+        val stop = PendingIntent.getService(this, 0, Intent(this, PlugFSService::class.java).setAction(ACTION_DISCONNECT), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, CHANNEL)
         .setContentTitle("PlugFS")
-        .setContentText("USB accessory connected")
+        .setContentText(text)
         .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setProgress(if (progress == null) 0 else 100, progress ?: 0, false)
+        .addAction(Notification.Action.Builder(null, "Disconnect", stop).build())
         .build()
+    }
 
     private data class UploadSession(
         val uri: Uri,
@@ -218,6 +271,7 @@ class AccessoryService : Service() {
         val name: String,
         val expectedSize: Long,
         var written: Long = 0,
+        var lastNotificationAt: Long = 0,
     )
 
     companion object {
@@ -226,6 +280,8 @@ class AccessoryService : Service() {
         private const val PUT_HEADER_SIZE = 14
         private const val MAX_NAME_BYTES = 255
         private const val MAX_ERROR_TEXT = 4000
+        private const val ACTION_DISCONNECT = "com.plugfs.android.DISCONNECT"
+        private const val NOTIFICATION_ID = 1
         private const val CHANNEL = "plugfs-usb"
         private const val TAG = "PlugFS"
         private const val READY = "READY"

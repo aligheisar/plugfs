@@ -8,10 +8,15 @@ import android.hardware.usb.UsbManager
 
 class PermissionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION) return
         val accessory = intent.usbAccessory() ?: return
-        if (intent.action == ACTION && intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
-            context.startForegroundService(Intent(context, AccessoryService::class.java).putExtra(UsbManager.EXTRA_ACCESSORY, accessory))
+        if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+            val service = Intent(context, PlugFSService::class.java)
+                .putExtra(UsbManager.EXTRA_ACCESSORY, accessory)
+            context.startForegroundService(service)
         }
     }
-    companion object { const val ACTION = "com.plugfs.android.USB_PERMISSION" }
+    companion object {
+        const val ACTION = "com.plugfs.android.USB_PERMISSION"
+    }
 }

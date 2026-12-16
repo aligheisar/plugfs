@@ -8,17 +8,42 @@ import android.os.Bundle
 
 class MainActivity : Activity() {
     private val usb by lazy { getSystemService(USB_SERVICE) as UsbManager }
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); handleAccessory(intent) }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleAccessory(intent)
+    }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handleAccessory(intent) }
+
     private fun handleAccessory(intent: Intent?) {
         val accessory = if (intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED) {
             intent.usbAccessory()
         } else {
             usb.accessoryList?.firstOrNull()
-        } ?: return
-        if (usb.hasPermission(accessory)) start(accessory) else usb.requestPermission(accessory, AccessoryPermission.pendingIntent(this))
+        } ?: run { finish(); return }
+        val requestIntent = intent ?: return
+        if (requestIntent.hasExtra(UsbManager.EXTRA_PERMISSION_GRANTED)) {
+            if (requestIntent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) && usb.hasPermission(accessory)) {
+                start(accessory)
+                launchNotificationPrompt()
+                finish()
+            } else finish()
+            return
+        }
+        if (usb.hasPermission(accessory)) {
+            start(accessory)
+            launchNotificationPrompt()
+            finish()
+        } else {
+            usb.requestPermission(accessory, AccessoryPermission.pendingIntent(this, accessory))
+            finish()
+        }
     }
+
     private fun start(accessory: UsbAccessory) {
-        startForegroundService(Intent(this, AccessoryService::class.java).putExtra(UsbManager.EXTRA_ACCESSORY, accessory))
+        startForegroundService(Intent(this, PlugFSService::class.java).putExtra(UsbManager.EXTRA_ACCESSORY, accessory))
+    }
+
+    private fun launchNotificationPrompt() {
+        startActivity(Intent(this, NotificationPermissionActivity::class.java))
     }
 }
