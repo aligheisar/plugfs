@@ -1,0 +1,18 @@
+PlugFS USB file-copy test
+Date: 2026-12-16
+Device: Motorola Moto G84 5G (Android 17)
+USB transport: Android Open Accessory, VID:PID 18d1:2d01
+Source: tests/fixtures/plugfs-copy-smoke.txt (128 bytes)
+Destination: /sdcard/Download/PlugFS/plugfs-copy-smoke.txt
+
+Command:
+  linux/target/debug/plugfs put tests/fixtures/plugfs-copy-smoke.txt
+
+Result:
+  Copied tests/fixtures/plugfs-copy-smoke.txt (128 bytes) to Downloads/PlugFS/plugfs-copy-smoke.txt
+
+Verification:
+  Pulled the destination back with adb and compared it byte-for-byte with the source.
+  Both SHA-256 hashes: 912cb26293491e814eafacb5e89f659ce959369ff997cbe18b331f9cfe80f43f
+
+USB debugging was enabled for ADB installation and destination verification. The file is now on the phone and remains there when debugging is disabled.

@@ -1,0 +1,15 @@
+name: Linux
+on:
+  push:
+    paths: ['linux/**', 'protocol/**', '.github/workflows/linux.yml']
+  pull_request:
+    paths: ['linux/**', 'protocol/**', '.github/workflows/linux.yml']
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: rustfmt, clippy }
+      - run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev pkg-config
+      - run: cd linux && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo build

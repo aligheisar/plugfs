@@ -1,0 +1,1 @@
+Unit tests live with their native platform projects: `linux/src/main.rs` and `android/app/src/test/`. End-to-end USB tests require an Android device capable of AOA and a host with suitable USB permissions; no hardware fixture is defined yet.

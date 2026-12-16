@@ -1,0 +1,15 @@
+PlugFS USB file-copy test with USB debugging disabled
+Date: 2026-12-16
+Device: Motorola Moto G84 5G (Android 17)
+ADB status: disabled; `adb devices` returned no devices
+AOA identity: 18d1:2d00 (accessory mode without ADB)
+Source: tests/fixtures/plugfs-no-adb-copy.txt (93 bytes)
+Destination: Downloads/PlugFS/plugfs-no-adb-copy.txt
+
+Results:
+- AOA probe succeeded: `AOA ready: 18d1:2d00`.
+- Framed echo succeeded: `Echo successful: PING`.
+- File upload succeeded: `Copied tests/fixtures/plugfs-no-adb-copy.txt (93 bytes) to Downloads/PlugFS/plugfs-no-adb-copy.txt`.
+- The transfer command ran as the normal user. The one-time AOA probe used `sudo -n` because the pre-AOA USB device node is not accessible to this user under the current host udev rules.
+
+With USB debugging disabled, ADB cannot pull the file back for a byte-for-byte comparison. PlugFS received its success response only after Android closed the output stream and published the MediaStore entry.
