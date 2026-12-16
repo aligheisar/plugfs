@@ -1,0 +1,4 @@
+PlugFS USB file-copy smoke test
+Source: PC test fixture
+Destination: Downloads/PlugFS/plugfs-copy-smoke.txt
+Expected bytes: 128

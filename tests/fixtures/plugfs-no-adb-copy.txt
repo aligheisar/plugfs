@@ -1,0 +1,2 @@
+PlugFS file transfer with USB debugging disabled.
+AOA carries this file to Downloads/PlugFS.

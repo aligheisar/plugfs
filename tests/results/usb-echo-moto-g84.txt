@@ -1,0 +1,13 @@
+PlugFS USB echo test
+Date: 2026-12-16
+Device: Motorola Moto G84 5G
+Android package: com.plugfs.android (debug, target SDK 36)
+Accessory identity after negotiation: 18d1:2d01 (AOA accessory + ADB)
+
+Results:
+- AOA probe: success; Linux reported `AOA ready: 18d1:2d01`.
+- Android attach flow: success; `AccessoryService` entered foreground.
+- Android received the echo payload: `50494e47` (`PING`).
+- Linux echo, run without sudo after accessory enumeration: `Echo successful: PING`.
+
+The initial AOA negotiation used `sudo -n` because the phone's pre-AOA USB device node did not grant this user access. Echo communication in accessory mode succeeded as the normal user. The phone remained connected in accessory mode after the test.
