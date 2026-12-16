@@ -10,7 +10,7 @@ PlugFS is a lightweight Android and Linux foundation for USB file access over An
 
 Install JDK 17, Android command-line tools/platform-tools and Android SDK platform 36/build-tools 36.0.0, Rust stable with rustup, and Just. For example, install `jdk17-openjdk android-sdk-cmdline-tools-latest android-platform-tools rustup just` from the appropriate Arch repositories/AUR, then install Rust stable with `rustup toolchain install stable`. The SDK packages can vary by repository; ensure SDK Platform 36 and Build Tools 36.0.0 are installed.
 
-Set `JAVA_HOME=/usr/lib/jvm/java-17-openjdk` and `ANDROID_HOME=$HOME/Android/Sdk` (or your SDK path). Accept Android SDK licenses with `sdkmanager --licenses`. Android dependencies are resolved through the [Myket Maven mirror](https://maven.myket.ir); the Gradle Wrapper uses its documented distribution mirror. If an SDK package is unavailable from your SDK manager, Myket publishes `sdk-archives.csv` for manual package download and installation.
+Set `JAVA_HOME=/usr/lib/jvm/java-17-openjdk` and `ANDROID_HOME=$HOME/Android/Sdk` (or your SDK path). Accept Android SDK licenses with `sdkmanager --licenses`. The Gradle Wrapper uses its documented distribution mirror.
 
 ## Build and tests
 
