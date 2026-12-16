@@ -4,9 +4,27 @@ on:
     branches: [main]
     paths: ['android/**', 'protocol/**', '.github/workflows/android.yml']
   pull_request:
-    paths: ['android/**', 'protocol/**', '.github/workflows/android.yml']
+permissions:
+  contents: read
+  pull-requests: read
 jobs:
-  android:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            android:
+              - 'android/**'
+              - 'protocol/**'
+              - '.github/workflows/android.yml'
+  build:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,3 +35,20 @@ jobs:
           packages: 'platforms;android-36 build-tools;36.0.0'
       - uses: gradle/actions/setup-gradle@v4
       - run: cd android && ./gradlew assembleDebug testDebugUnitTest lintDebug ktlintCheck
+  android:
+    if: always()
+    needs: [changes, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful change detection and build when needed
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          RELEVANT: ${{ needs.changes.outputs.android }}
+        run: |
+          test "$CHANGES_RESULT" = success
+          if [ "$RELEVANT" = true ]; then
+            test "$BUILD_RESULT" = success
+          else
+            test "$RELEVANT" = false && test "$BUILD_RESULT" = skipped
+          fi

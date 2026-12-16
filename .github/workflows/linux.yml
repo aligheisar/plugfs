@@ -4,13 +4,48 @@ on:
     branches: [main]
     paths: ['linux/**', 'protocol/**', '.github/workflows/linux.yml']
   pull_request:
-    paths: ['linux/**', 'protocol/**', '.github/workflows/linux.yml']
+permissions:
+  contents: read
+  pull-requests: read
 jobs:
-  linux:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      linux: ${{ steps.filter.outputs.linux }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            linux:
+              - 'linux/**'
+              - 'protocol/**'
+              - '.github/workflows/linux.yml'
+  build:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with: { components: rustfmt, clippy }
+        with: { components: 'rustfmt, clippy' }
       - run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev pkg-config
       - run: cd linux && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo build
+  linux:
+    if: always()
+    needs: [changes, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful change detection and build when needed
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          RELEVANT: ${{ needs.changes.outputs.linux }}
+        run: |
+          test "$CHANGES_RESULT" = success
+          if [ "$RELEVANT" = true ]; then
+            test "$BUILD_RESULT" = success
+          else
+            test "$RELEVANT" = false && test "$BUILD_RESULT" = skipped
+          fi
