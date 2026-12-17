@@ -1,0 +1,26 @@
+PlugFS physical USB baseline
+Date: 2026-12-17
+Device: Motorola Moto G84 5G (Android 17)
+Accessory identity: 18d1:2d01 (AOA accessory + ADB)
+Host: Linux; PlugFS debug service foreground and accessory permission granted
+
+Method:
+- `plugfs bench --iterations 100 --upload-bytes 4194304`
+- One AOA negotiation and claimed bulk interface; 100 sequential framed PING
+  round trips, then one PUT1 upload using the existing 4 KiB frame limit.
+- Latency is host wall-clock time around each complete PING write/read pair.
+- Upload rate measures payload transfer through sending the DONE frame; it
+  excludes the final phone acknowledgement, initial negotiation and file generation.
+- The upload file was read back with Android `sha256sum`.
+
+Results:
+- AOA negotiation and re-enumeration: success as normal user.
+- PING RTT, 100 iterations: median 0.318 ms; p95 1.348 ms; min 0.211 ms;
+  max 2.623 ms.
+- PUT1: 4,194,304 bytes in 0.629 s, 6.36 MiB/s.
+- Android file: `Downloads/PlugFS/plugfs-benchmark.bin`, 4,194,304 bytes.
+- SHA-256: `8c7631389970cde5de2c18211fd7b0e8f0618c6ea0221542f518ce4336149203`.
+
+These are a single-device baseline, not a sustained-storage or filesystem
+benchmark. Android MediaStore buffering, cable/port speed, and host load can
+change the result. The benchmark file remains in Downloads/PlugFS for inspection.

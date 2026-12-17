@@ -28,7 +28,16 @@ enum Command {
     Devices,
     Probe,
     Echo,
-    Put { file: PathBuf },
+    Put {
+        file: PathBuf,
+    },
+    /// Measure echo latency and optionally USB upload throughput
+    Bench {
+        #[arg(long, default_value_t = 100)]
+        iterations: usize,
+        #[arg(long, default_value_t = 4 * 1024 * 1024)]
+        upload_bytes: u64,
+    },
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -50,6 +59,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Some(Command::Echo) => echo()?,
         Some(Command::Put { file }) => put_file(&file)?,
+        Some(Command::Bench {
+            iterations,
+            upload_bytes,
+        }) => bench(iterations, upload_bytes)?,
     }
     Ok(())
 }
@@ -260,6 +273,62 @@ fn put_file(path: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn bench(iterations: usize, upload_bytes: u64) -> Result<(), Box<dyn Error>> {
+    if iterations == 0 {
+        return Err("Iterations must be greater than zero".into());
+    }
+    let (_, handle) = negotiate()?;
+    let (interface, input, output) = claim_bulk(&handle)?;
+    let mut samples = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        let started = std::time::Instant::now();
+        send_frame(&handle, output, b"PING")?;
+        if read_frame(&handle, input)? != b"PING" {
+            return Err("Echo payload did not match PING".into());
+        }
+        samples.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    samples.sort_by(f64::total_cmp);
+    let percentile = |p: f64| samples[((samples.len() - 1) as f64 * p).round() as usize];
+    println!(
+        "PING round-trip ({iterations} iterations): median {:.3} ms, p95 {:.3} ms, min {:.3} ms, max {:.3} ms",
+        percentile(0.5),
+        percentile(0.95),
+        samples[0],
+        samples[samples.len() - 1]
+    );
+
+    if upload_bytes > 0 {
+        const NAME: &[u8] = b"plugfs-benchmark.bin";
+        send_frame(&handle, output, &put_header(NAME, upload_bytes))?;
+        let ready = read_frame(&handle, input)?;
+        if ready != b"READY" {
+            return Err(response_error(&ready));
+        }
+        let chunk = [0xA5; MAX_FRAME];
+        let started = std::time::Instant::now();
+        let mut remaining = upload_bytes;
+        while remaining > 0 {
+            let count = remaining.min(MAX_FRAME as u64) as usize;
+            send_frame(&handle, output, &chunk[..count])?;
+            remaining -= count as u64;
+        }
+        send_frame(&handle, output, b"DONE")?;
+        let elapsed = started.elapsed();
+        let result = read_frame(&handle, input)?;
+        if result != format!("OK\t{upload_bytes}").as_bytes() {
+            return Err(response_error(&result));
+        }
+        println!(
+            "PUT1 payload: {upload_bytes} bytes in {:.3} s ({:.2} MiB/s); file Downloads/PlugFS/plugfs-benchmark.bin",
+            elapsed.as_secs_f64(),
+            upload_bytes as f64 / elapsed.as_secs_f64() / 1_048_576.0
+        );
+    }
+    handle.release_interface(interface)?;
+    Ok(())
+}
+
 fn put_header(name: &[u8], size: u64) -> Vec<u8> {
     let mut frame = Vec::with_capacity(14 + name.len());
     frame.extend_from_slice(PUT_MAGIC);
@@ -328,10 +397,6 @@ fn write_bulk_all(
 ) -> Result<(), Box<dyn Error>> {
     while !bytes.is_empty() {
         let written = handle.write_bulk(endpoint, bytes, Duration::from_secs(5))?;
-        info!(
-            endpoint = format_args!("0x{endpoint:02x}"),
-            written, "Wrote USB bulk bytes"
-        );
         if written == 0 {
             return Err("USB bulk write made no progress".into());
         }
