@@ -1,0 +1,9 @@
+# Portable v2 envelope vectors: name | valid/invalid | payload hex | expected
+hello-request|valid|504653320200000100000000000000010000001000000000000010000000000400000000|HELLO body decodes (minor 0, limits 4096/4, capabilities 0)
+error-response|valid|504653320200010300000000000000020000000c0000000c0000000000000000|ERROR body decodes (code 12, detail 0, empty message)
+cancel-request|valid|50465332020000040000000000000003000000080000000000000002|CANCEL targets request 2
+bad-magic|invalid|5846533202000001000000000000000100000000|bad magic
+bad-major|invalid|5046533203000001000000000000000100000000|unsupported major
+bad-kind|invalid|5046533202000301000000000000000100000000|unknown kind
+truncated-header|invalid|5046533202000001|truncated header
+inconsistent-length|invalid|5046533202000001000000000000000100000001|length mismatch

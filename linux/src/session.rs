@@ -68,6 +68,65 @@ pub fn upload_chunk_size(remaining: u64) -> usize {
     remaining.min(MAX_FRAME as u64) as usize
 }
 
+/// Verify the negotiated control messages, failing closed on a v1 echo or invalid response.
+pub fn verify_v2<T: SessionTransport>(transport: &mut T) -> io::Result<()> {
+    use crate::protocol::{Hello, V2Message, decode_v2, encode_v2};
+    let offer = Hello {
+        min_minor: 0,
+        max_minor: 0,
+        max_frame: 4096,
+        max_outstanding: 1,
+        capabilities: 0,
+    };
+    let hello = V2Message {
+        minor: 0,
+        kind: 0,
+        opcode: 1,
+        request_id: 1,
+        body: offer.encode_body()?,
+    };
+    transport.send_frame(&encode_v2(&hello)?)?;
+    let response = decode_v2(&transport.receive_frame()?)?;
+    if response.kind != 1 || response.opcode != 1 || response.request_id != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid HELLO response",
+        ));
+    }
+    let selected = Hello::decode_body(&response.body)?;
+    if selected.min_minor != 0
+        || selected.max_minor != 0
+        || !(64..=4096).contains(&selected.max_frame)
+        || selected.max_outstanding != 1
+        || selected.capabilities != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid HELLO selection",
+        ));
+    }
+    let goodbye = V2Message {
+        minor: 0,
+        kind: 0,
+        opcode: 2,
+        request_id: 2,
+        body: vec![],
+    };
+    transport.send_frame(&encode_v2(&goodbye)?)?;
+    let response = decode_v2(&transport.receive_frame()?)?;
+    if response.kind != 1
+        || response.opcode != 2
+        || response.request_id != 2
+        || !response.body.is_empty()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid GOODBYE response",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +145,64 @@ mod tests {
         fn receive_frame(&mut self) -> io::Result<Vec<u8>> {
             Ok(self.incoming.clone())
         }
+    }
+
+    #[test]
+    fn v2_check_validates_responses_and_rejects_v1_echo() {
+        use crate::protocol::{Hello, V2Message, encode_v2};
+        use std::collections::VecDeque;
+        struct Peer {
+            replies: VecDeque<Vec<u8>>,
+        }
+        impl SessionTransport for Peer {
+            fn send_frame(&mut self, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn receive_frame(&mut self) -> io::Result<Vec<u8>> {
+                self.replies
+                    .pop_front()
+                    .ok_or_else(|| io::Error::other("no response"))
+            }
+        }
+        let response = |opcode, request_id, body| {
+            encode_v2(&V2Message {
+                minor: 0,
+                kind: 1,
+                opcode,
+                request_id,
+                body,
+            })
+            .unwrap()
+        };
+        let hello = Hello {
+            min_minor: 0,
+            max_minor: 0,
+            max_frame: 4096,
+            max_outstanding: 1,
+            capabilities: 0,
+        };
+        let mut peer = Peer {
+            replies: VecDeque::from([
+                response(1, 1, hello.encode_body().unwrap()),
+                response(2, 2, vec![]),
+            ]),
+        };
+        verify_v2(&mut peer).unwrap();
+        let echoed_request = encode_v2(&V2Message {
+            minor: 0,
+            kind: 0,
+            opcode: 1,
+            request_id: 1,
+            body: hello.encode_body().unwrap(),
+        })
+        .unwrap();
+        let mut v1_peer = Peer {
+            replies: VecDeque::from([echoed_request]),
+        };
+        assert_eq!(
+            verify_v2(&mut v1_peer).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]

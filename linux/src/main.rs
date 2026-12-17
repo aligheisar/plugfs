@@ -30,6 +30,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Devices,
+    /// Negotiate a v2 control session on a newly attached Android device
+    V2Check {
+        #[arg(long)]
+        device: String,
+    },
     Probe {
         #[arg(long)]
         device: Option<String>,
@@ -62,6 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
         None => println!("{}", Cli::command().render_help()),
         Some(Command::Devices) => list_devices()?,
+        Some(Command::V2Check { device }) => v2_check(&device)?,
         Some(Command::Probe { device }) => {
             let (device, handle) = negotiate(device.as_deref())?;
             println!(
@@ -162,6 +168,13 @@ impl Topology {
 fn negotiate(
     selector: Option<&str>,
 ) -> Result<(Device<GlobalContext>, DeviceHandle<GlobalContext>), Box<dyn Error>> {
+    negotiate_version(selector, "1")
+}
+
+fn negotiate_version(
+    selector: Option<&str>,
+    version: &str,
+) -> Result<(Device<GlobalContext>, DeviceHandle<GlobalContext>), Box<dyn Error>> {
     let devices = rusb::devices()?;
     let accessories = devices
         .iter()
@@ -172,6 +185,9 @@ fn negotiate(
         })
         .collect::<Vec<_>>();
     if let Some(device) = select_device(accessories, selector)? {
+        if version != "1" {
+            return Err("Reconnect the device outside accessory mode before selecting v2".into());
+        }
         let handle = device.open().map_err(|e| {
             format!("Opening AOA device failed ({e}); check USB permissions and reconnect")
         })?;
@@ -206,7 +222,7 @@ fn negotiate(
         MANUFACTURER,
         MODEL,
         "PlugFS USB filesystem link",
-        "1",
+        version,
         "https://plugfs.dev",
         "plugfs-1",
     ]
@@ -308,6 +324,17 @@ fn claim_bulk(handle: &DeviceHandle<GlobalContext>) -> Result<(u8, u8, u8), Box<
         }
     }
     Err("AOA accessory has no bulk endpoint pair".into())
+}
+
+fn v2_check(selector: &str) -> Result<(), Box<dyn Error>> {
+    let (_, handle) = negotiate_version(Some(selector), "2")?;
+    let (interface, input, output) = claim_bulk(&handle)?;
+    let result = session::verify_v2(&mut BulkTransport::new(&handle, input, output));
+    let release = handle.release_interface(interface);
+    result?;
+    release?;
+    println!("V2 HELLO and GOODBYE successful");
+    Ok(())
 }
 
 fn echo(selector: Option<&str>) -> Result<(), Box<dyn Error>> {

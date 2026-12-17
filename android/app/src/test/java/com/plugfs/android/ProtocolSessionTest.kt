@@ -13,6 +13,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProtocolSessionTest {
+    @Test fun v2NegotiatesAndSupportsGoodbyeAndUnknownOpcodeError() {
+        val hello = V2Protocol.Message(0, V2Protocol.Kind.REQUEST, 1, 1, V2Protocol.BodyWriter().apply {
+            u8(0); u8(0); u16(0); u32(4096); u32(4); u32(0)
+        }.toByteArray())
+        val unknown = V2Protocol.Message(0, V2Protocol.Kind.REQUEST, 0x7f, 2, byteArrayOf())
+        val goodbye = V2Protocol.Message(0, V2Protocol.Kind.REQUEST, 2, 3, byteArrayOf())
+        val wire = frame(V2Protocol.encode(hello)) + frame(V2Protocol.encode(unknown)) + frame(V2Protocol.encode(goodbye))
+        val output = ByteArrayOutputStream()
+        V2Session().process(ByteArrayInputStream(wire), output) { true }
+        val replies = payloads(output.toByteArray()).map(V2Protocol::decode)
+        assertEquals(listOf(1, 3, 2), replies.map { it.opcode })
+        assertEquals(listOf(1L, 2L, 3L), replies.map { it.requestId })
+        assertEquals(7L, V2Protocol.decodeError(replies[1].body).code)
+        assertEquals(4096L, V2Protocol.BodyReader(replies[0].body).u8().let { V2Protocol.BodyReader(replies[0].body).also { reader -> reader.u8(); reader.u8(); reader.u16() }.u32() })
+    }
+
     @Test fun echoesBinaryFramesAndSupportsSplitReads() {
         val payload = byteArrayOf(0, 0xff.toByte(), 42)
         val wire = frame(payload)
@@ -109,6 +125,17 @@ class ProtocolSessionTest {
         repeat(index) { offset += 4 + ByteBuffer.wrap(wire, offset, 4).order(ByteOrder.BIG_ENDIAN).int }
         val size = ByteBuffer.wrap(wire, offset, 4).order(ByteOrder.BIG_ENDIAN).int
         return wire.copyOfRange(offset + 4, offset + 4 + size)
+    }
+
+    private fun payloads(wire: ByteArray): List<ByteArray> {
+        val result = mutableListOf<ByteArray>()
+        var offset = 0
+        while (offset < wire.size) {
+            val size = ByteBuffer.wrap(wire, offset, 4).order(ByteOrder.BIG_ENDIAN).int
+            result += wire.copyOfRange(offset + 4, offset + 4 + size)
+            offset += 4 + size
+        }
+        return result
     }
 
     private class ChunkedInput(private val bytes: ByteArray, private val chunkSize: Int) : ByteArrayInputStream(bytes) {
