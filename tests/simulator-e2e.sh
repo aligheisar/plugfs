@@ -84,6 +84,8 @@ sudo -n env PLUGFS_SIM_SOCKET="$SOCKET" "$SIM" start
 SIM_STARTED=1
 sudo -n env PLUGFS_SIM_SOCKET="$SOCKET" "$SIM" status
 "$LSUSB" -d 04e8:6860 | grep -q '04e8:6860'
+SIM_TOPOLOGY=$(sudo -n env PLUGFS_SIM_SOCKET="$SOCKET" "$SIM" status | sed -n 's/.*"busid": "\([^"]*\)".*/\1/p' | head -1)
+[[ -n "$SIM_TOPOLOGY" ]] || { echo "simulator topology unavailable" >&2; exit 1; }
 run_usb devices
 if adb -s "$SERIAL" reverse --list | awk -v p="tcp:$FORWARD" '$2 == p { found=1 } END { exit !found }'; then
     adb -s "$SERIAL" reverse --list | awk -v p="tcp:$FORWARD" '$2 == p && $3 == p { found=1 } END { exit !found }' || { echo "existing reverse mapping has a different destination" >&2; exit 1; }
@@ -101,10 +103,10 @@ done
 adb -s "$SERIAL" logcat -d -s PlugFS | sed -n "/$LOG_MARKER/,$ p" | grep -q 'Debug simulator TCP connected' || {
     echo "debug TCP receiver did not connect; current AVD package may not include the debug receiver" >&2; exit 1;
 }
-run_usb probe
+run_usb probe --device "$SIM_TOPOLOGY"
 "$LSUSB" -d 18d1:2d00 | grep -q '18d1:2d00'
-run_usb echo
-run_usb put "$TMPFILE"
+run_usb echo --device "$SIM_TOPOLOGY"
+run_usb put --device "$SIM_TOPOLOGY" "$TMPFILE"
 if [[ -n "$UDEVADM" ]]; then
     BUSID=$(sudo -n env PLUGFS_SIM_SOCKET="$SOCKET" "$SIM" status | sed -n 's/.*"busid": "\([^"]*\)".*/\1/p' | head -1)
     sudo -n "$UDEVADM" settle
@@ -121,7 +123,7 @@ fi
 sudo -n env PLUGFS_SIM_SOCKET="$SOCKET" "$SIM" status
 sudo -n env PLUGFS_SIM_SOCKET="$SOCKET" "$SIM" connect
 sudo -n env PLUGFS_SIM_SOCKET="$SOCKET" "$SIM" reconnect
-run_usb echo
+run_usb echo --device "$SIM_TOPOLOGY"
 
 # Device log confirms MediaStore publication; unique names allow reliable removal.
 adb -s "$SERIAL" logcat -d -s PlugFS | grep -q "Saved $NAME ("
@@ -133,7 +135,7 @@ adb -s "$SERIAL" shell "rm -f /sdcard/Download/PlugFS/$NAME"
 dd if=/dev/zero of="$TMPDIR_TEST/plugfs-interrupt.bin" bs=1M count=256 status=none
 INTERRUPT_MARKER="PLUGFS_INTERRUPT_START_$$"
 adb -s "$SERIAL" shell log -p i -t PlugFS "$INTERRUPT_MARKER"
-run_usb put "$TMPDIR_TEST/plugfs-interrupt.bin" >"$TMPDIR_TEST/put.log" 2>&1 &
+run_usb put --device "$SIM_TOPOLOGY" "$TMPDIR_TEST/plugfs-interrupt.bin" >"$TMPDIR_TEST/put.log" 2>&1 &
 PUT_PID=$!
 for _ in {1..100}; do
     if adb -s "$SERIAL" logcat -d -s PlugFS | sed -n "/$INTERRUPT_MARKER/,$ p" | grep -q 'Receiving plugfs-interrupt.bin'; then break; fi

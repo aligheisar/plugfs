@@ -41,14 +41,14 @@ Linux applications / VFS / Rust FUSE
 
 ## Phase 01 — Architecture and refactoring
 
-- [ ] Evaluate 9P2000.L, SFTP and custom binary protocols against FUSE semantics; record the decision.
-- [ ] Separate Rust CLI, USB transport, session and protocol codec.
-- [ ] Separate Kotlin service lifecycle, transport, protocol and storage backend.
-- [ ] Fix the Linux frame reader to retain trailing bytes from coalesced frames.
-- [ ] Test fragmented and coalesced frames, partial transfers and timeouts.
-- [ ] Fix ambiguous USB device selection and re-enumeration matching.
-- [ ] Avoid disrupting unrelated USB devices during discovery.
-- [ ] Preserve existing proof-of-concept and simulator tests.
+- [x] Evaluate 9P2000.L, SFTP and custom binary protocols against FUSE semantics; record the decision.
+- [x] Separate Rust CLI, USB transport, session and protocol codec.
+- [x] Separate Kotlin service lifecycle, transport, protocol and storage backend.
+- [x] Fix the Linux frame reader to retain trailing bytes from coalesced frames.
+- [x] Test fragmented and coalesced frames, partial transfers and timeouts.
+- [x] Fix ambiguous USB device selection and re-enumeration matching.
+- [x] Avoid disrupting unrelated USB devices during discovery.
+- [x] Preserve existing proof-of-concept and simulator tests.
 
 **Acceptance:** Layers are independently testable and existing behavior remains intact.
 
@@ -190,7 +190,7 @@ tests/simulator-e2e.sh emulator-5554
 
 | Decision | Phase |
 |---|---|
-| Existing versus custom protocol | 01 |
+| Existing versus custom protocol | 01 — decided below |
 | Wire format and message limits | 02 |
 | Concurrency model | 03 |
 | Android storage and authorization model | 04 |
@@ -199,6 +199,32 @@ tests/simulator-e2e.sh emulator-5554
 | Optimal USB transfer sizes | 07 |
 | Cache consistency | 08 |
 | Automatic mount policy | 09 |
+
+## Phase 01 decision: remote filesystem protocol
+
+**Decision (2026-12-17): use a PlugFS-specific, versioned binary request/response protocol over AOA for the planned FUSE filesystem.** Keep its operation model narrow and capability-driven: path lookup and attributes, directory enumeration, open/read/release, then only the mutations the selected Android backend can actually provide. Use request IDs, bounded messages, explicit structured errors, 64-bit offsets/sizes, and session-scoped handles when specifying v2 in Phase 02. This is an architectural choice, not a v2 wire specification.
+
+| Candidate | FUSE fit and operations | Concurrency, metadata and errors | Interoperability and cost |
+|---|---|---|---|
+| 9P2000.L | Strongest direct fit: its Linux-oriented operation set includes walk, open/create, offset-based read/write, getattr/setattr, readdir, rename, unlink, flush and statfs. | Tagged requests and flush support a natural basis for concurrent RPC; qids/fids model object identity and open handles. Linux errno-style errors and attributes map well, though Android cannot truthfully supply Unix ownership, mode, links or timestamps in every backend. | Existing Linux v9fs client and mature protocol implementations are useful. It still needs an AOA transport adapter and an Android server implementation; 9P's Linux semantics can encourage claiming behavior a SAF/MediaStore provider cannot guarantee. Protocol is little-endian and message size must be negotiated within PlugFS transport bounds. |
+| SFTP (SSH File Transfer Protocol) | Useful file management and transfers: open/read/write/close, directory listing, attributes, rename/remove/mkdir and extensions. It is not a FUSE contract; extensions and server/client version differences complicate mapping of inode identity, directory cookies, POSIX semantics and less common operations. | Request IDs allow multiple outstanding operations. Handles and offsets exist; attributes/errors are defined, but extensions and version-specific behavior need negotiation. | Established tools and libraries help for ordinary SSH deployments. SFTP can run over a reliable stream without SSH, but doing so loses standard SSH interoperability and security; embedding SSH adds handshake and key management without yielding direct FUSE compatibility. An Android server must also be implemented or ported. |
+| Custom binary RPC | Can be shaped around the exact subset FUSE needs and Android provider capabilities, including explicit unsupported operations and capability negotiation. | Request IDs, cancellation, typed errors, opaque session handles, offsets and bounded concurrency can be designed directly. This shifts responsibility for semantics, compatibility, validation and tooling to PlugFS. | No off-the-shelf mount interoperability; both endpoints and test vectors are ours to maintain. Lowest semantic impedance with AOA framing and Android backend, but requires disciplined versioning, fuzzing and documentation. |
+
+### Why this choice
+
+PlugFS controls both endpoints and uses an already negotiated AOA bulk stream; it does not need to interoperate with generic network file servers. Its Linux side ultimately needs FUSE semantics, but the Android side is not a POSIX filesystem: the current implementation uses MediaStore only to create a pending Downloads item and publish it after upload. Android's Storage Access Framework grants user-selected document/tree access through `content://` providers, whose hierarchy and capabilities belong to each provider; a descriptor can be seekable or pipe-like and provider metadata is not a promise of POSIX inode, mode, ownership, atomic rename, locking or durability semantics. A protocol that advertises every 9P or SFTP operation would therefore misrepresent backend behavior. A custom protocol can explicitly negotiate the subset available and return unsupported or provider errors without inventing filesystem guarantees.
+
+9P2000.L remains the strongest alternative if later implementation evidence shows that broad standard Linux client interoperability outweighs protocol/backend impedance. SFTP is better suited to portable file transfer and administration than to the primary FUSE RPC contract. The custom choice carries the largest long-term compatibility and security burden; keep it small, versioned, bounded, and tested against Linux FUSE operations. Do not copy 9P/SFTP wire formats piecemeal or add custom cryptography. AOA permission/physical access is not equivalent to end-to-end cryptographic authentication; host authorization is required in Phase 04, and authentication and encryption requirements are audited in Phase 10.
+
+### Scope boundary
+
+This decision applies only to the future filesystem protocol. It does not change current v1: AOA negotiation, four-byte big-endian length framing with a 4096-byte payload cap, `PING` echo, and the narrow `PUT1` basename upload to `Downloads/PlugFS` via MediaStore remain as specified in [protocol/PROTOCOL.md](protocol/PROTOCOL.md). No filesystem, FUSE mount, SFTP/SSH stack, or 9P server is implemented by this decision. Phase 02 still owns the actual v2 wire contract; Phase 04 owns Android storage capability selection, and Phase 05/06 own FUSE operation mapping and read/write behavior.
+
+### Sources
+
+- Linux kernel [9P filesystem documentation](https://docs.kernel.org/filesystems/9p.html) and the [diod 9P2000.L protocol description](https://github.com/chaos/diod/blob/master/protocol.md) describe Linux 9P transport options, message negotiation and filesystem operations.
+- OpenSSH's [SFTP specifications index](https://www.openssh.org/specs.html) lists SFTP protocol drafts and extensions; the IETF [SSH File Transfer Protocol Internet-Draft](https://datatracker.ietf.org/doc/html/draft-spaghetti-sshm-filexfer) is expired work in progress describing requests and the SSH subsystem relationship. SSH channel flow control is specified in [RFC 4254](https://www.rfc-editor.org/rfc/rfc4254).
+- Android's [Storage Access Framework guide](https://developer.android.com/training/data-storage/shared/documents-files) documents user-selected documents/providers and access grants; the [DocumentsProvider guide](https://developer.android.com/guide/topics/providers/document-provider) defines provider-mediated hierarchy and operations; [shared media storage guidance](https://developer.android.com/training/data-storage/shared/media) documents MediaStore access behavior.
 
 ## Repository references
 
