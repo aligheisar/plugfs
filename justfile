@@ -11,6 +11,9 @@ build-android:
 build-linux:
     cd linux && cargo build
 
+build-simulator:
+    cd linux && cargo build --features simulator --bin plugfs-sim
+
 test: test-android test-linux
 
 test-android:
@@ -18,6 +21,9 @@ test-android:
 
 test-linux:
     cd linux && cargo test
+
+test-simulator:
+    cd linux && cargo test --features simulator --bin plugfs-sim
 
 lint:
     cd android && ./gradlew lintDebug ktlintCheck

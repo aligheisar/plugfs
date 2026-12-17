@@ -1,13 +1,34 @@
 [package]
 name = "plugfs"
+default-run = "plugfs"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
+libc = "0.2"
 rusb = "0.9"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+serde_json = "1"
+
+[features]
+simulator = ["dep:vusb"]
+
+[[bin]]
+name = "plugfs"
+path = "src/main.rs"
+
+[[bin]]
+name = "plugfs-sim"
+path = "src/bin/simulator.rs"
+required-features = ["simulator"]
+
+[dependencies.vusb]
+version = "0.2.2"
+optional = true
+default-features = false
+features = ["usbip", "control"]
 
 [dev-dependencies]
