@@ -1,0 +1,262 @@
+//! USB bulk transport adapter. Protocol framing stays in `protocol`.
+
+use crate::protocol;
+use rusb::{DeviceHandle, GlobalContext};
+use std::{io, time::Duration};
+
+pub struct BulkTransport<'a> {
+    handle: &'a DeviceHandle<GlobalContext>,
+    input: u8,
+    output: u8,
+    pending: Vec<u8>,
+}
+
+impl<'a> BulkTransport<'a> {
+    pub fn new(handle: &'a DeviceHandle<GlobalContext>, input: u8, output: u8) -> Self {
+        Self {
+            handle,
+            input,
+            output,
+            pending: Vec::new(),
+        }
+    }
+
+    pub fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        write_all(bytes, |chunk| {
+            self.handle
+                .write_bulk(self.output, chunk, Duration::from_secs(5))
+                .map_err(io::Error::other)
+        })
+    }
+
+    pub fn send_frame(&mut self, payload: &[u8]) -> io::Result<()> {
+        self.write_all(&protocol::encode_frame(payload)?)
+    }
+
+    pub fn receive_frame(&mut self) -> io::Result<Vec<u8>> {
+        read_frame(&mut self.pending, |chunk| {
+            self.handle
+                .read_bulk(self.input, chunk, Duration::from_secs(10))
+                .map_err(io::Error::other)
+        })
+    }
+}
+
+fn write_all(
+    mut bytes: &[u8],
+    mut write: impl FnMut(&[u8]) -> io::Result<usize>,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let written = write(bytes)?;
+        if written == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "USB bulk write made no progress",
+            ));
+        }
+        bytes = &bytes[written..];
+    }
+    Ok(())
+}
+
+fn read_frame(
+    pending: &mut Vec<u8>,
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> io::Result<Vec<u8>> {
+    loop {
+        if pending.len() >= 4 {
+            let size =
+                u32::from_be_bytes(pending[..4].try_into().expect("four-byte header")) as usize;
+            if size == 0 || size > protocol::MAX_FRAME {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid response frame length",
+                ));
+            }
+            let frame_len = 4 + size;
+            if pending.len() >= frame_len {
+                let remainder = pending.split_off(frame_len);
+                let frame = std::mem::replace(pending, remainder);
+                return protocol::decode_frame(&frame);
+            }
+        }
+        let mut chunk = [0u8; protocol::MAX_FRAME + 4];
+        let count = read(&mut chunk)?;
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "USB response ended before the frame was complete",
+            ));
+        }
+        pending.extend_from_slice(&chunk[..count]);
+    }
+}
+
+impl crate::session::SessionTransport for BulkTransport<'_> {
+    fn send_frame(&mut self, payload: &[u8]) -> io::Result<()> {
+        BulkTransport::send_frame(self, payload)
+    }
+
+    fn receive_frame(&mut self) -> io::Result<Vec<u8>> {
+        BulkTransport::receive_frame(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct FrameReader {
+        pending: Vec<u8>,
+    }
+
+    impl FrameReader {
+        fn receive(&mut self, chunks: &mut impl Iterator<Item = Vec<u8>>) -> io::Result<Vec<u8>> {
+            read_frame(&mut self.pending, |buffer| {
+                let chunk = chunks
+                    .next()
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+                if chunk.len() > buffer.len() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "USB read exceeded frame buffer",
+                    ));
+                }
+                buffer[..chunk.len()].copy_from_slice(&chunk);
+                Ok(chunk.len())
+            })
+        }
+    }
+
+    #[test]
+    fn retains_coalesced_frames_and_fragmented_bytes() {
+        let mut reader = FrameReader::default();
+        let first = protocol::encode_frame(b"PING").unwrap();
+        let second = protocol::encode_frame(b"READY").unwrap();
+        let joined = [first, second].concat();
+        let mut chunks = vec![joined[..2].to_vec(), joined[2..].to_vec()].into_iter();
+        assert_eq!(reader.receive(&mut chunks).unwrap(), b"PING");
+        assert_eq!(reader.receive(&mut chunks).unwrap(), b"READY");
+        assert!(chunks.next().is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_and_oversized_frame_lengths() {
+        for size in [0, (protocol::MAX_FRAME + 1) as u32] {
+            let mut reader = FrameReader::default();
+            let bytes = size.to_be_bytes().to_vec();
+            assert_eq!(
+                reader.receive(&mut [bytes].into_iter()).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        let mut reader = FrameReader::default();
+        let oversized_read = vec![0; protocol::MAX_FRAME + 5];
+        assert_eq!(
+            reader
+                .receive(&mut [oversized_read].into_iter())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn partial_writes_finish_and_zero_or_timeout_stops() {
+        let mut output = Vec::new();
+        write_all(b"abcdef", |bytes| {
+            let count = bytes.len().min(2);
+            output.extend_from_slice(&bytes[..count]);
+            Ok(count)
+        })
+        .unwrap();
+        assert_eq!(output, b"abcdef");
+        assert_eq!(
+            write_all(b"x", |_| Ok(0)).unwrap_err().kind(),
+            io::ErrorKind::WriteZero
+        );
+        let error = write_all(b"x", |_| Err(io::Error::other(rusb::Error::Timeout))).unwrap_err();
+        assert_eq!(
+            error
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<rusb::Error>()),
+            Some(&rusb::Error::Timeout)
+        );
+    }
+
+    #[test]
+    fn usb_timeout_is_preserved_after_partial_response() {
+        let mut pending = Vec::new();
+        let mut first = true;
+        let error = read_frame(&mut pending, |buffer| {
+            if first {
+                first = false;
+                buffer[..5].copy_from_slice(&[0, 0, 0, 4, b'P']);
+                Ok(5)
+            } else {
+                Err(io::Error::other(rusb::Error::Timeout))
+            }
+        })
+        .unwrap_err();
+        assert_eq!(
+            error
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<rusb::Error>()),
+            Some(&rusb::Error::Timeout)
+        );
+        assert_eq!(pending, [0, 0, 0, 4, b'P']);
+    }
+
+    #[test]
+    fn consumes_partial_header_and_payload_reads() {
+        let frame = protocol::encode_frame(b"fragmented payload").unwrap();
+        let chunks = frame.chunks(1).map(<[u8]>::to_vec).collect::<Vec<_>>();
+        let mut reader = FrameReader::default();
+        assert_eq!(
+            reader.receive(&mut chunks.into_iter()).unwrap(),
+            b"fragmented payload"
+        );
+    }
+
+    #[test]
+    fn partial_response_is_unexpected_eof_and_timeout_is_preserved() {
+        let mut reader = FrameReader::default();
+        let incomplete = vec![vec![0, 0], vec![0, 4, b'P']];
+        assert_eq!(
+            reader
+                .receive(&mut incomplete.into_iter())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+
+        let mut reader = FrameReader::default();
+        let timeout = io::Error::new(io::ErrorKind::TimedOut, "read timed out");
+        let error = read_frame(&mut reader.pending, |_| {
+            Err(io::Error::new(timeout.kind(), timeout.to_string()))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn coalesced_frames_are_returned_one_at_a_time_even_when_larger_than_one_frame_buffer() {
+        let first = protocol::encode_frame(b"one").unwrap();
+        let second = protocol::encode_frame(&vec![b'x'; protocol::MAX_FRAME]).unwrap();
+        let third = protocol::encode_frame(b"three").unwrap();
+        let joined = [first, second, third].concat();
+        let mut reader = FrameReader::default();
+        let mut chunks = vec![
+            joined[..protocol::MAX_FRAME + 4].to_vec(),
+            joined[protocol::MAX_FRAME + 4..].to_vec(),
+        ]
+        .into_iter();
+        assert_eq!(reader.receive(&mut chunks).unwrap(), b"one");
+        assert_eq!(
+            reader.receive(&mut chunks).unwrap(),
+            vec![b'x'; protocol::MAX_FRAME]
+        );
+        assert_eq!(reader.receive(&mut chunks).unwrap(), b"three");
+    }
+}

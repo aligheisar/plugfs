@@ -1,9 +1,12 @@
 use clap::{CommandFactory, Parser, Subcommand};
+mod protocol;
+mod session;
+mod transport;
+
 use rusb::{Device, DeviceHandle, GlobalContext};
 use std::{
     error::Error,
     fs::File,
-    io::Read,
     path::{Path, PathBuf},
     thread,
     time::Duration,
@@ -14,8 +17,9 @@ const AOA_VENDOR: u16 = 0x18d1;
 const ACCESSORY_PIDS: [u16; 2] = [0x2d00, 0x2d01];
 const MANUFACTURER: &str = "PlugFS";
 const MODEL: &str = "PlugFS Host";
-const MAX_FRAME: usize = 4096;
-const PUT_MAGIC: &[u8; 4] = b"PUT1";
+
+use session::{finish_upload, send_upload, start_upload, verify_echo};
+use transport::BulkTransport;
 
 #[derive(Parser)]
 #[command(name = "plugfs", version, about = "PlugFS USB accessory foundation")]
@@ -26,10 +30,18 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Devices,
-    Probe,
-    Echo,
+    Probe {
+        #[arg(long)]
+        device: Option<String>,
+    },
+    Echo {
+        #[arg(long)]
+        device: Option<String>,
+    },
     Put {
         file: PathBuf,
+        #[arg(long)]
+        device: Option<String>,
     },
     /// Measure echo latency and optionally USB upload throughput
     Bench {
@@ -37,6 +49,8 @@ enum Command {
         iterations: usize,
         #[arg(long, default_value_t = 4 * 1024 * 1024)]
         upload_bytes: u64,
+        #[arg(long)]
+        device: Option<String>,
     },
 }
 
@@ -48,8 +62,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
         None => println!("{}", Cli::command().render_help()),
         Some(Command::Devices) => list_devices()?,
-        Some(Command::Probe) => {
-            let (device, handle) = negotiate()?;
+        Some(Command::Probe { device }) => {
+            let (device, handle) = negotiate(device.as_deref())?;
             println!(
                 "AOA ready: {:04x}:{:04x}",
                 device.device_descriptor()?.vendor_id(),
@@ -57,12 +71,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
             drop(handle);
         }
-        Some(Command::Echo) => echo()?,
-        Some(Command::Put { file }) => put_file(&file)?,
+        Some(Command::Echo { device }) => echo(device.as_deref())?,
+        Some(Command::Put { file, device }) => put_file(&file, device.as_deref())?,
         Some(Command::Bench {
             iterations,
             upload_bytes,
-        }) => bench(iterations, upload_bytes)?,
+            device,
+        }) => bench(iterations, upload_bytes, device.as_deref())?,
     }
     Ok(())
 }
@@ -71,8 +86,22 @@ fn list_devices() -> Result<(), Box<dyn Error>> {
     let devices = rusb::devices()?;
     for device in devices.iter() {
         let d = device.device_descriptor()?;
+        let topology = Topology::of(&device);
+        let selector = topology.as_ref().map(Topology::selector);
+        let name = selector
+            .as_deref()
+            .and_then(usb_device_name)
+            .unwrap_or_else(|| {
+                if d.vendor_id() == AOA_VENDOR && ACCESSORY_PIDS.contains(&d.product_id()) {
+                    "Android accessory (name unavailable)".to_string()
+                } else {
+                    "Name unavailable".to_string()
+                }
+            });
         println!(
-            "{:04x}:{:04x} bus {:03} address {:03}",
+            "{} | topology {} | {:04x}:{:04x} bus {:03} address {:03}",
+            name,
+            selector.as_deref().unwrap_or("unknown"),
             d.vendor_id(),
             d.product_id(),
             device.bus_number(),
@@ -82,59 +111,97 @@ fn list_devices() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn negotiate() -> Result<(Device<GlobalContext>, DeviceHandle<GlobalContext>), Box<dyn Error>> {
-    let devices = rusb::devices()?;
-    if let Some(device) = devices.iter().find(|device| {
-        device.device_descriptor().is_ok_and(|desc| {
-            desc.vendor_id() == AOA_VENDOR && ACCESSORY_PIDS.contains(&desc.product_id())
+fn usb_device_name(selector: &str) -> Option<String> {
+    let base = Path::new("/sys/bus/usb/devices").join(selector);
+    let read = |key| std::fs::read_to_string(base.join(key)).ok();
+    device_name(read("manufacturer").as_deref(), read("product").as_deref())
+}
+
+fn device_name(manufacturer: Option<&str>, product: Option<&str>) -> Option<String> {
+    let clean = |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let manufacturer = manufacturer.map(clean).filter(|s| !s.is_empty());
+    let product = product.map(clean).filter(|s| !s.is_empty());
+    match (manufacturer, product) {
+        (Some(maker), Some(product))
+            if product.to_lowercase().starts_with(&maker.to_lowercase()) =>
+        {
+            Some(product)
+        }
+        (Some(maker), Some(product)) => Some(format!("{maker} {product}")),
+        (Some(name), None) | (None, Some(name)) => Some(name),
+        (None, None) => None,
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Topology {
+    bus: u8,
+    ports: Vec<u8>,
+}
+
+impl Topology {
+    fn of(device: &Device<GlobalContext>) -> Option<Self> {
+        Some(Self {
+            bus: device.bus_number(),
+            ports: device.port_numbers().ok()?,
         })
-    }) {
+    }
+    fn selector(&self) -> String {
+        format!(
+            "{}-{}",
+            self.bus,
+            self.ports
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(".")
+        )
+    }
+}
+
+fn negotiate(
+    selector: Option<&str>,
+) -> Result<(Device<GlobalContext>, DeviceHandle<GlobalContext>), Box<dyn Error>> {
+    let devices = rusb::devices()?;
+    let accessories = devices
+        .iter()
+        .filter(|device| {
+            device.device_descriptor().is_ok_and(|desc| {
+                desc.vendor_id() == AOA_VENDOR && ACCESSORY_PIDS.contains(&desc.product_id())
+            })
+        })
+        .collect::<Vec<_>>();
+    if let Some(device) = select_device(accessories, selector)? {
         let handle = device.open().map_err(|e| {
-            format!("AOA device permission denied ({e}); check the udev rule and reconnect")
+            format!("Opening AOA device failed ({e}); check USB permissions and reconnect")
         })?;
         return Ok((device, handle));
     }
 
-    let mut selected = None;
-    let mut permission_denied = false;
-    for device in devices.iter() {
-        let Ok(desc) = device.device_descriptor() else {
-            continue;
-        };
-        let handle = match device.open() {
-            Ok(handle) => handle,
-            Err(rusb::Error::Access) => {
-                permission_denied = true;
-                continue;
-            }
-            Err(_) => continue,
-        };
-        let mut version_bytes = [0u8; 2];
-        let Ok(length) = handle.read_control(
+    let selector = selector.ok_or("No AOA accessory found; select your Android device explicitly with --device BUS-PORTS (see `plugfs devices`)")?;
+    let selected = devices
+        .iter()
+        .find(|d| d.topology().as_deref() == Some(selector))
+        .ok_or_else(|| format!("No USB device at topology {selector}"))?;
+    let handle = selected
+        .open()
+        .map_err(|e| format!("Opening selected USB device failed ({e}); check USB permissions"))?;
+    let mut version_bytes = [0u8; 2];
+    let length = handle
+        .read_control(
             0xC0,
             51,
             0,
             0,
             &mut version_bytes,
             Duration::from_millis(500),
-        ) else {
-            continue;
-        };
-        if !(desc.vendor_id() == AOA_VENDOR && ACCESSORY_PIDS.contains(&desc.product_id()))
-            && length == version_bytes.len()
-            && u16::from_le_bytes(version_bytes) >= 1
-        {
-            selected = Some((device, handle));
-            break;
-        }
+        )
+        .map_err(|e| format!("Selected device did not respond to AOA protocol request: {e}"))?;
+    if length != 2 || u16::from_le_bytes(version_bytes) < 1 {
+        return Err("Selected device does not support Android Open Accessory".into());
     }
-    let (_, handle) = selected.ok_or({
-        if permission_denied {
-            "USB permission denied; install the matching udev rule or run the probe with USB access"
-        } else {
-            "No Android Open Accessory capable device found; connect an Android phone and retry"
-        }
-    })?;
+    let selected_topology =
+        Topology::of(&selected).ok_or("Selected USB device has no stable port topology")?;
     for (index, value) in [
         MANUFACTURER,
         MODEL,
@@ -158,13 +225,14 @@ fn negotiate() -> Result<(Device<GlobalContext>, DeviceHandle<GlobalContext>), B
     handle.write_control(0x40, 53, 0, 0, &[], Duration::from_secs(2))?;
     info!("AOA negotiation sent; waiting for USB re-enumeration");
     drop(handle);
+    let topology = selected_topology;
     thread::sleep(Duration::from_secs(2));
     let accessory = (0..20)
         .find_map(|_| {
             let found = rusb::devices().ok()?.iter().find(|d| {
                 d.device_descriptor().is_ok_and(|desc| {
                     desc.vendor_id() == AOA_VENDOR && ACCESSORY_PIDS.contains(&desc.product_id())
-                })
+                }) && Topology::of(d).as_ref() == Some(&topology)
             });
             if found.is_none() {
                 thread::sleep(Duration::from_millis(250));
@@ -178,6 +246,38 @@ fn negotiate() -> Result<(Device<GlobalContext>, DeviceHandle<GlobalContext>), B
         )
     })?;
     Ok((accessory, handle))
+}
+
+fn select_device<T>(devices: Vec<T>, selector: Option<&str>) -> Result<Option<T>, Box<dyn Error>>
+where
+    T: HasTopology,
+{
+    let found = devices
+        .into_iter()
+        .filter(|d| selector.is_none_or(|s| d.topology().as_deref() == Some(s)))
+        .collect::<Vec<_>>();
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.into_iter().next()),
+        _ => Err(
+            "Multiple AOA devices found; choose one with --device BUS-PORTS (see `plugfs devices`)"
+                .into(),
+        ),
+    }
+}
+
+trait HasTopology {
+    fn topology(&self) -> Option<String>;
+}
+impl HasTopology for Device<GlobalContext> {
+    fn topology(&self) -> Option<String> {
+        Topology::of(self).map(|t| t.selector())
+    }
+}
+impl HasTopology for (Device<GlobalContext>, DeviceHandle<GlobalContext>) {
+    fn topology(&self) -> Option<String> {
+        self.0.topology()
+    }
 }
 
 fn claim_bulk(handle: &DeviceHandle<GlobalContext>) -> Result<(u8, u8, u8), Box<dyn Error>> {
@@ -210,21 +310,17 @@ fn claim_bulk(handle: &DeviceHandle<GlobalContext>) -> Result<(u8, u8, u8), Box<
     Err("AOA accessory has no bulk endpoint pair".into())
 }
 
-fn echo() -> Result<(), Box<dyn Error>> {
-    let (_, handle) = negotiate()?;
+fn echo(selector: Option<&str>) -> Result<(), Box<dyn Error>> {
+    let (_, handle) = negotiate(selector)?;
     let (interface, input, output) = claim_bulk(&handle)
         .map_err(|error| format!("opening AOA bulk interface failed: {error}"))?;
-    send_frame(&handle, output, b"PING")?;
-    let response = read_frame(&handle, input)?;
-    if response != b"PING" {
-        return Err(format!("Echo payload did not match PING: {response:02x?}").into());
-    }
+    let response = exchange_echo(&handle, input, output)?;
     println!("Echo successful: {}", String::from_utf8_lossy(&response));
     handle.release_interface(interface)?;
     Ok(())
 }
 
-fn put_file(path: &Path) -> Result<(), Box<dyn Error>> {
+fn put_file(path: &Path, selector: Option<&str>) -> Result<(), Box<dyn Error>> {
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
@@ -240,29 +336,12 @@ fn put_file(path: &Path) -> Result<(), Box<dyn Error>> {
     }
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
-    let (_, handle) = negotiate()?;
+    let (_, handle) = negotiate(selector)?;
     let (interface, input, output) = claim_bulk(&handle)?;
-    let metadata = put_header(name_bytes, size);
-    send_frame(&handle, output, &metadata)?;
-    let ready = read_frame(&handle, input)?;
-    if ready != b"READY" {
-        return Err(response_error(&ready));
-    }
-
-    let mut remaining = size;
-    while remaining > 0 {
-        let chunk_size = remaining.min(MAX_FRAME as u64) as usize;
-        let mut chunk = vec![0u8; chunk_size];
-        file.read_exact(&mut chunk)?;
-        send_frame(&handle, output, &chunk)?;
-        remaining -= chunk_size as u64;
-    }
-    send_frame(&handle, output, b"DONE")?;
-    let result = read_frame(&handle, input)?;
-    let expected = format!("OK\t{size}");
-    if result != expected.as_bytes() {
-        return Err(response_error(&result));
-    }
+    let mut transport = BulkTransport::new(&handle, input, output);
+    start_upload(&mut transport, name_bytes, size)?;
+    send_upload(&mut transport, &mut file, size)?;
+    finish_upload(&mut transport, size)?;
     handle.release_interface(interface)?;
     println!(
         "Copied {} ({} bytes) to Downloads/PlugFS/{}",
@@ -273,19 +352,21 @@ fn put_file(path: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn bench(iterations: usize, upload_bytes: u64) -> Result<(), Box<dyn Error>> {
+fn bench(
+    iterations: usize,
+    upload_bytes: u64,
+    selector: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
     if iterations == 0 {
         return Err("Iterations must be greater than zero".into());
     }
-    let (_, handle) = negotiate()?;
+    let (_, handle) = negotiate(selector)?;
     let (interface, input, output) = claim_bulk(&handle)?;
+    let mut transport = BulkTransport::new(&handle, input, output);
     let mut samples = Vec::with_capacity(iterations);
     for _ in 0..iterations {
         let started = std::time::Instant::now();
-        send_frame(&handle, output, b"PING")?;
-        if read_frame(&handle, input)? != b"PING" {
-            return Err("Echo payload did not match PING".into());
-        }
+        verify_echo(&mut transport)?;
         samples.push(started.elapsed().as_secs_f64() * 1000.0);
     }
     samples.sort_by(f64::total_cmp);
@@ -300,25 +381,11 @@ fn bench(iterations: usize, upload_bytes: u64) -> Result<(), Box<dyn Error>> {
 
     if upload_bytes > 0 {
         const NAME: &[u8] = b"plugfs-benchmark.bin";
-        send_frame(&handle, output, &put_header(NAME, upload_bytes))?;
-        let ready = read_frame(&handle, input)?;
-        if ready != b"READY" {
-            return Err(response_error(&ready));
-        }
-        let chunk = [0xA5; MAX_FRAME];
+        start_upload(&mut transport, NAME, upload_bytes)?;
         let started = std::time::Instant::now();
-        let mut remaining = upload_bytes;
-        while remaining > 0 {
-            let count = remaining.min(MAX_FRAME as u64) as usize;
-            send_frame(&handle, output, &chunk[..count])?;
-            remaining -= count as u64;
-        }
-        send_frame(&handle, output, b"DONE")?;
+        send_upload(&mut transport, &mut std::io::repeat(0xA5), upload_bytes)?;
         let elapsed = started.elapsed();
-        let result = read_frame(&handle, input)?;
-        if result != format!("OK\t{upload_bytes}").as_bytes() {
-            return Err(response_error(&result));
-        }
+        finish_upload(&mut transport, upload_bytes)?;
         println!(
             "PUT1 payload: {upload_bytes} bytes in {:.3} s ({:.2} MiB/s); file Downloads/PlugFS/plugfs-benchmark.bin",
             elapsed.as_secs_f64(),
@@ -329,91 +396,86 @@ fn bench(iterations: usize, upload_bytes: u64) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn put_header(name: &[u8], size: u64) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(14 + name.len());
-    frame.extend_from_slice(PUT_MAGIC);
-    frame.extend_from_slice(&size.to_be_bytes());
-    frame.extend_from_slice(&(name.len() as u16).to_be_bytes());
-    frame.extend_from_slice(name);
-    frame
-}
-
-fn send_frame(
+fn exchange_echo(
     handle: &DeviceHandle<GlobalContext>,
-    endpoint: u8,
-    payload: &[u8],
-) -> Result<(), Box<dyn Error>> {
-    if payload.is_empty() || payload.len() > MAX_FRAME {
-        return Err("Frame payload must contain 1..=4096 bytes".into());
-    }
-    let mut frame = Vec::with_capacity(4 + payload.len());
-    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    frame.extend_from_slice(payload);
-    write_bulk_all(handle, endpoint, &frame)?;
-    Ok(())
-}
-
-fn read_frame(
-    handle: &DeviceHandle<GlobalContext>,
-    endpoint: u8,
+    input: u8,
+    output: u8,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
-    let mut buffer = vec![0u8; MAX_FRAME + 4];
-    let mut received = handle.read_bulk(endpoint, &mut buffer, Duration::from_secs(10))?;
-    while received < 4 {
-        let count = handle.read_bulk(endpoint, &mut buffer[received..], Duration::from_secs(10))?;
-        if count == 0 {
-            return Err("USB response ended before the frame header was complete".into());
-        }
-        received += count;
-    }
-    let size = u32::from_be_bytes(buffer[..4].try_into()?) as usize;
-    if size == 0 || size > MAX_FRAME {
-        return Err("Invalid response frame length".into());
-    }
-    let frame_size = 4 + size;
-    while received < frame_size {
-        let count = handle.read_bulk(
-            endpoint,
-            &mut buffer[received..frame_size],
-            Duration::from_secs(10),
-        )?;
-        if count == 0 {
-            return Err("USB response ended before the frame was complete".into());
-        }
-        received += count;
-    }
-    Ok(buffer[4..frame_size].to_vec())
-}
-
-fn response_error(response: &[u8]) -> Box<dyn Error> {
-    let text = String::from_utf8_lossy(response);
-    format!("Phone rejected the transfer: {text}").into()
-}
-
-fn write_bulk_all(
-    handle: &DeviceHandle<GlobalContext>,
-    endpoint: u8,
-    mut bytes: &[u8],
-) -> Result<(), Box<dyn Error>> {
-    while !bytes.is_empty() {
-        let written = handle.write_bulk(endpoint, bytes, Duration::from_secs(5))?;
-        if written == 0 {
-            return Err("USB bulk write made no progress".into());
-        }
-        bytes = &bytes[written..];
-    }
-    Ok(())
+    let mut transport = BulkTransport::new(handle, input, output);
+    Ok(verify_echo(&mut transport)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::{MAX_FRAME, put_header};
+    #[test]
+    fn device_names_handle_missing_and_duplicate_values() {
+        assert_eq!(
+            device_name(Some("motorola\n"), Some("moto g84 5G\n")).as_deref(),
+            Some("motorola moto g84 5G")
+        );
+        assert_eq!(
+            device_name(Some("Motorola"), Some("Motorola phone")).as_deref(),
+            Some("Motorola phone")
+        );
+        assert_eq!(device_name(None, Some(" phone ")).as_deref(), Some("phone"));
+        assert_eq!(device_name(None, Some(" ")), None);
+    }
+
     #[test]
     fn accessory_identity_matches_protocol() {
         assert_eq!(MANUFACTURER, "PlugFS");
         assert_eq!(MODEL, "PlugFS Host");
         assert_eq!(AOA_VENDOR, 0x18d1);
         assert_eq!(ACCESSORY_PIDS, [0x2d00, 0x2d01]);
+    }
+
+    #[test]
+    fn topology_selection_requires_an_explicit_choice_when_ambiguous() {
+        #[derive(Clone)]
+        struct Fake(&'static str);
+        impl HasTopology for Fake {
+            fn topology(&self) -> Option<String> {
+                Some(self.0.into())
+            }
+        }
+        assert!(select_device(vec![Fake("1-2"), Fake("1-3")], None).is_err());
+        assert_eq!(
+            select_device(vec![Fake("1-2"), Fake("1-3")], Some("1-3"))
+                .unwrap()
+                .unwrap()
+                .0,
+            "1-3"
+        );
+        assert!(
+            select_device(vec![Fake("1-2")], Some("1-9"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn topology_identity_uses_bus_and_full_port_chain() {
+        let topology = Topology {
+            bus: 2,
+            ports: vec![3, 4, 1],
+        };
+        assert_eq!(topology.selector(), "2-3.4.1");
+        assert_eq!(
+            topology,
+            Topology {
+                bus: 2,
+                ports: vec![3, 4, 1]
+            }
+        );
+        assert_ne!(
+            topology,
+            Topology {
+                bus: 2,
+                ports: vec![3, 4, 2]
+            }
+        );
     }
     #[test]
     fn frame_limit_matches_android() {
