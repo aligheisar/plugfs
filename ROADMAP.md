@@ -34,8 +34,8 @@ Linux applications / VFS / Rust FUSE
 - [x] Sample udev permission rules.
 - [x] USB/IP simulator and debug-only emulator bridge.
 - [x] Guarded simulator integration tests; interrupted-upload cleanup documented as passing.
-- [ ] Validate physical AOA negotiation, permission UI and bidirectional communication.
-- [ ] Record baseline throughput and latency on real devices.
+- [x] Validate physical AOA negotiation, permission UI and bidirectional communication.
+- [x] Record baseline throughput and latency on real devices.
 
 **Acceptance:** Existing proof of concept works reliably over physical USB.
 
@@ -218,4 +218,4 @@ Accessing Android storage feels like connecting an external drive, within Androi
 
 ## Review limitations
 
-Repository source and documentation were reviewed; tests were not independently executed and physical hardware performance remains unverified. The roadmap is a proposed implementation sequence, not a finalized protocol specification.
+Repository source and documentation were reviewed; tests were not independently executed. The phase 00 physical USB baseline is recorded in [tests/results/usb-benchmark-moto-g84.txt](tests/results/usb-benchmark-moto-g84.txt). The roadmap is a proposed implementation sequence, not a finalized protocol specification.
