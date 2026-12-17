@@ -32,6 +32,7 @@ jobs:
         with: { components: 'rustfmt, clippy' }
       - run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev pkg-config
       - run: cd linux && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo build
+      - run: cd linux && cargo clippy --features simulator --all-targets -- -D warnings && cargo test --features simulator --bin plugfs-sim && cargo build --features simulator --bin plugfs-sim
   linux:
     if: always()
     needs: [changes, build]

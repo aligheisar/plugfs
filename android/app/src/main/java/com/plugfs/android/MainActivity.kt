@@ -5,11 +5,18 @@ import android.content.Intent
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 
 class MainActivity : Activity() {
     private val usb by lazy { getSystemService(USB_SERVICE) as UsbManager }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (BuildConfig.DEBUG && intent?.action == Intent.ACTION_MAIN) {
+            sendBroadcast(Intent(PlugFSService.ACTION_DEBUG_TCP).setPackage(packageName))
+            Handler(Looper.getMainLooper()).postDelayed({ finish() }, 1000)
+            return
+        }
         handleAccessory(intent)
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handleAccessory(intent) }

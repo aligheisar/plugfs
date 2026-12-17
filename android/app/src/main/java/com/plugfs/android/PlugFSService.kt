@@ -26,6 +26,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
@@ -35,6 +36,7 @@ class PlugFSService : Service() {
     @Volatile private var running = false
     private var worker: Thread? = null
     @Volatile private var descriptor: ParcelFileDescriptor? = null
+    @Volatile private var debugSocket: java.net.Socket? = null
     private val handler = Handler(Looper.getMainLooper())
     private var activeAccessory: UsbAccessory? = null
     private val detached = object : BroadcastReceiver() {
@@ -52,6 +54,11 @@ class PlugFSService : Service() {
         createChannel()
         startForeground(NOTIFICATION_ID, notification("Connecting"))
         if (intent?.action == ACTION_DISCONNECT) { disconnect(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_DEBUG_TCP) {
+            if (BuildConfig.DEBUG) startDebugTcpClient()
+            else stopIfIdle(startId)
+            return START_NOT_STICKY
+        }
         val accessory = intent?.usbAccessory()
         val manager = getSystemService(USB_SERVICE) as UsbManager
         if (accessory == null || !manager.hasPermission(accessory)) { stopIfIdle(startId); return START_NOT_STICKY }
@@ -64,33 +71,11 @@ class PlugFSService : Service() {
         updateNotification("USB accessory connected")
         running = true
         worker = thread(name = "plugfs-accessory") {
-            var upload: UploadSession? = null
             try {
-                val input = FileInputStream(opened.fileDescriptor)
-                val output = FileOutputStream(opened.fileDescriptor)
-                val buffer = ByteArray(MAX_FRAME_SIZE + HEADER_SIZE)
-                var buffered = 0
-                while (running) {
-                    val count = input.read(buffer, buffered, buffer.size - buffered)
-                    if (count < 0) break
-                    if (count == 0) continue
-                    buffered += count
-                    while (buffered >= HEADER_SIZE) {
-                        val size = readFrameLength(buffer)
-                        if (size !in 1..MAX_FRAME_SIZE) throw IOException("Invalid frame length: $size")
-                        val frameSize = HEADER_SIZE + size
-                        if (buffered < frameSize) break
-                        val payload = buffer.copyOfRange(HEADER_SIZE, frameSize)
-                        upload = handleFrame(payload, upload, output)
-                        val remaining = buffered - frameSize
-                        if (remaining > 0) System.arraycopy(buffer, frameSize, buffer, 0, remaining)
-                        buffered = remaining
-                    }
-                }
+                processStream(FileInputStream(opened.fileDescriptor), FileOutputStream(opened.fileDescriptor))
             } catch (error: IOException) {
                 Log.i(TAG, "Accessory stream closed", error)
             } finally {
-                upload?.let(::abortUpload)
                 runCatching { opened.close() }
                 handler.post { if (descriptor === opened) { descriptor = null; activeAccessory = null; stopSelf() } }
             }
@@ -101,6 +86,7 @@ class PlugFSService : Service() {
     override fun onDestroy() {
         running = false
         worker?.interrupt()
+        runCatching { debugSocket?.close() }
         runCatching { descriptor?.close() }
         descriptor = null
         activeAccessory = null
@@ -110,7 +96,61 @@ class PlugFSService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun handleFrame(payload: ByteArray, upload: UploadSession?, output: FileOutputStream): UploadSession? {
+    private fun processStream(input: InputStream, output: OutputStream) {
+        val buffer = ByteArray(MAX_FRAME_SIZE + HEADER_SIZE)
+        var buffered = 0
+        var upload: UploadSession? = null
+        try {
+            while (running) {
+                val count = input.read(buffer, buffered, buffer.size - buffered)
+                if (count < 0) {
+                    if (buffered != 0) throw IOException("Truncated frame")
+                    break
+                }
+                if (count == 0) continue
+                buffered += count
+                while (buffered >= HEADER_SIZE) {
+                    val size = readFrameLength(buffer)
+                    if (size !in 1..MAX_FRAME_SIZE) throw IOException("Invalid frame length: $size")
+                    val frameSize = HEADER_SIZE + size
+                    if (buffered < frameSize) break
+                    upload = handleFrame(buffer.copyOfRange(HEADER_SIZE, frameSize), upload, output)
+                    val remaining = buffered - frameSize
+                    if (remaining > 0) System.arraycopy(buffer, frameSize, buffer, 0, remaining)
+                    buffered = remaining
+                }
+            }
+        } finally { upload?.let(::abortUpload) }
+    }
+
+    /** Debug-only local emulator bridge. Linux forwards simulator TCP port 45831 here. */
+    @android.annotation.SuppressLint("NewApi")
+    private fun startDebugTcpClient() {
+        if (!BuildConfig.DEBUG || worker?.isAlive == true) return
+        running = true
+        updateNotification("Connecting to simulator")
+        worker = thread(name = "plugfs-debug-tcp") {
+            var socket: java.net.Socket? = null
+            try {
+                socket = DebugTransport.open()
+                debugSocket = socket
+                val connected = socket
+                Log.i(TAG, "Debug simulator TCP connected")
+                processStream(connected.getInputStream(), connected.getOutputStream())
+            } catch (error: IOException) {
+                Log.i(TAG, "Debug simulator TCP closed", error)
+            } finally {
+                runCatching { socket?.close() }
+                if (debugSocket === socket) debugSocket = null
+                handler.post {
+                    running = false
+                    stopSelf()
+                }
+            }
+        }
+    }
+
+    private fun handleFrame(payload: ByteArray, upload: UploadSession?, output: OutputStream): UploadSession? {
         if (upload == null) {
             if (!payload.startsWith(PUT_MAGIC)) {
                 Log.i(TAG, "Echoing ${payload.size}-byte frame")
@@ -121,7 +161,10 @@ class PlugFSService : Service() {
                 val session = beginUpload(payload)
                 Log.i(TAG, "Receiving ${session.name} (${session.expectedSize} bytes)")
                 updateUploadNotification(session, force = true)
-                writeFrame(output, READY.toByteArray(StandardCharsets.UTF_8))
+                try { writeFrame(output, READY.toByteArray(StandardCharsets.UTF_8)) } catch (error: IOException) {
+                    abortUpload(session)
+                    throw error
+                }
                 session
             } catch (error: IOException) {
                 writeFrame(output, errorFrame(error.message ?: "Unable to create Downloads file"))
@@ -210,10 +253,11 @@ class PlugFSService : Service() {
 
     private fun abortUpload(upload: UploadSession) {
         runCatching { upload.output.close() }
-        runCatching { contentResolver.delete(upload.uri, null, null) }
+        val removed = runCatching { contentResolver.delete(upload.uri, null, null) == 1 }.getOrDefault(false)
+        Log.i(TAG, "Aborted pending upload ${upload.name}; removed=$removed")
     }
 
-    private fun writeFrame(output: FileOutputStream, payload: ByteArray) {
+    private fun writeFrame(output: OutputStream, payload: ByteArray) {
         if (payload.isEmpty() || payload.size > MAX_FRAME_SIZE) throw IOException("Invalid response frame")
         val frame = ByteArray(HEADER_SIZE + payload.size)
         ByteBuffer.wrap(frame).order(ByteOrder.BIG_ENDIAN).putInt(payload.size).put(payload)
@@ -233,7 +277,7 @@ class PlugFSService : Service() {
         }
     }
 
-    private fun disconnect() { running = false; worker?.interrupt(); runCatching { descriptor?.close() }; stopSelf() }
+    private fun disconnect() { running = false; worker?.interrupt(); runCatching { descriptor?.close() }; runCatching { debugSocket?.close() }; stopSelf() }
 
     private fun stopIfIdle(startId: Int) {
         if (worker?.isAlive != true) stopSelf(startId)
@@ -281,6 +325,7 @@ class PlugFSService : Service() {
         private const val MAX_NAME_BYTES = 255
         private const val MAX_ERROR_TEXT = 4000
         private const val ACTION_DISCONNECT = "com.plugfs.android.DISCONNECT"
+        const val ACTION_DEBUG_TCP = "com.plugfs.android.DEBUG_TCP"
         private const val NOTIFICATION_ID = 1
         private const val CHANNEL = "plugfs-usb"
         private const val TAG = "PlugFS"
@@ -293,7 +338,7 @@ class PlugFSService : Service() {
 private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
     size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 
-private fun readFrameLength(buffer: ByteArray): Int =
+internal fun readFrameLength(buffer: ByteArray): Int =
     ((buffer[0].toInt() and 0xff) shl 24) or
         ((buffer[1].toInt() and 0xff) shl 16) or
         ((buffer[2].toInt() and 0xff) shl 8) or
