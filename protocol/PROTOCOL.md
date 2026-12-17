@@ -1,6 +1,149 @@
-# PlugFS accessory protocol (initial)
+# PlugFS protocol specification (draft v2)
 
-## AOA identity
+**Status:** v2 control codecs and a preliminary HELLO/GOODBYE session are implemented. The existing v1 echo and upload remain available. V2 HELLO and GOODBYE have been exercised through the USB simulator and a physical Motorola phone. Filesystem operation bodies remain for later phases; v2 does not yet expose a filesystem.
+
+## Transport and framing
+
+AOA negotiation and USB accessory-mode selection are unchanged. The v1 transport currently carries a 4-byte unsigned big-endian frame length followed by a payload, with a 4096-byte payload maximum. The v2 message envelope below is a proposed payload format; it does not change current framing or increase current limits. AOA `GET_PROTOCOL` does not negotiate PlugFS protocol versions. The PlugFS accessory version string explicitly selects the application protocol for the new connection; it does not prove that the installed Android app supports that version.
+
+### Version selection and migration policy
+
+Current Android and Linux implementations speak v1 only. Until both implementations provide v2, normal connections MUST use v1: `PING` for echo and `PUT1` for the supported upload. They must not send a v2 HELLO, envelope, or other v2 bytes to a v1 peer. No implementation may infer v2 support from the AOA identity, USB descriptors, or successful accessory-mode negotiation.
+
+The host explicitly selects v2 with `plugfs v2-check --device BUS-PORTS` on a device outside accessory mode; it sets the accessory version string to `2`, which selects the Android v2 session. The operator must ensure that the phone runs a v2-capable app before selecting v2. Existing accessory-mode devices are rejected by this command because their selected version cannot be established reliably. V1 commands select version `1`. Once configured for v2, peers send the v2 HELLO as the first application message. HELLO failure, timeout, malformed response, or unsupported version fails that connection; it MUST NOT trigger v1 retry on the same connection or silent downgrade. To use v1, the operator/configuration must select v1 before connecting. Mixed-version peers therefore fail closed until explicit v1 selection or both ends are configured for v2. Never probe a v1 peer with a v2 message.
+
+Migration sequence: keep deployed peers on v1 until the v2 control path has passed device compatibility tests; add filesystem operations in subsequent phases before enabling filesystem deployments. V1 retirement is a separate compatibility decision and is not specified here.
+
+## V2 binary message envelope
+
+All multibyte integers are unsigned unless a field explicitly says otherwise. Integers use network byte order (big-endian). No padding or alignment is inserted. A frame payload contains exactly one message.
+
+| Offset | Size | Field | Definition |
+|---:|---:|---|---|
+| 0 | 4 | Magic | ASCII bytes `PFS2` (`50 46 53 32` hex) |
+| 4 | 1 | Major | `2` |
+| 5 | 1 | Minor | `0` for this draft |
+| 6 | 1 | Kind | `0` request, `1` response, `2` event (events reserved; semantics pending) |
+| 7 | 1 | Opcode | Operation code from the table below |
+| 8 | 8 | Request ID | Correlation ID; zero is reserved for unsolicited events; requests use nonzero IDs |
+| 16 | 4 | Body length | Number of bytes following this 20-byte header |
+| 20 | variable | Body | Opcode-specific bytes; response errors use the common error body |
+
+The enclosing transport frame length must equal `20 + body_length`. Receivers reject bad magic, unsupported major versions, unknown kinds, truncated headers/bodies, and inconsistent lengths. Version and length rules are specified below. Opcode-specific reserved values must be sent as zero and rejected if nonzero unless that operation defines them.
+
+## Opcode registry
+
+Values are stable within major version 2. Unassigned values are reserved. These are registry assignments, not a claim that operations have been fully specified or implemented.
+
+| Opcode | Name | Direction | Status |
+|---:|---|---|---|
+| `0x01` | HELLO | request/response | Session negotiation |
+| `0x02` | GOODBYE | request/response | Graceful session closure |
+| `0x03` | ERROR | response | Common structured error body |
+| `0x04` | CANCEL | request/response | Best-effort cancellation |
+| `0x10` | LOOKUP | request/response | Operation body pending |
+| `0x11` | GETATTR | request/response | Operation body pending |
+| `0x12` | OPENDIR | request/response | Operation body pending |
+| `0x13` | READDIR | request/response | Operation body pending |
+| `0x14` | RELEASEDIR | request/response | Operation body pending |
+| `0x20` | OPEN | request/response | Operation body pending |
+| `0x21` | READ | request/response | Operation body pending |
+| `0x22` | RELEASE | request/response | Operation body pending |
+| `0x30` | CREATE | request/response | Reserved for later phase |
+| `0x31` | WRITE | request/response | Reserved for later phase |
+| `0x32` | TRUNCATE | request/response | Reserved for later phase |
+| `0x33` | FLUSH | request/response | Reserved for later phase |
+| `0x34` | FSYNC | request/response | Reserved for later phase |
+| `0x35` | SETATTR | request/response | Reserved for later phase |
+| `0x36` | MKDIR | request/response | Reserved for later phase |
+| `0x37` | RMDIR | request/response | Reserved for later phase |
+| `0x38` | UNLINK | request/response | Reserved for later phase |
+| `0x39` | RENAME | request/response | Reserved for later phase |
+| `0x3a` | STATFS | request/response | Reserved for later phase |
+
+Successful responses echo the request's opcode and request ID and carry that operation's success body. A failed operation has kind `response`, opcode `ERROR`, and the same request ID. A request using an unknown or unsupported opcode receives `ERROR/UNSUPPORTED_OPERATION` when the request ID can be safely read. Malformed envelopes or control messages close the session; an unknown operation in an established session receives `UNSUPPORTED_OPERATION` when a response can be sent safely.
+
+## Primitive encodings
+
+* `u8`, `u16`, `u32`, and `u64` are fixed-width unsigned integers in big-endian order.
+* Strings are encoded as `u32 byte_length` followed by exactly that many UTF-8 bytes. Length counts bytes, not Unicode scalar values. Invalid UTF-8 is an error. NUL is not implicitly terminated; whether individual string fields permit NUL or impose normalization rules is operation-specific and remains to be defined.
+* Byte arrays use `u32 byte_length` followed by that many bytes.
+* No implicit terminators, padding, native integer widths, or host-endian fields are permitted.
+
+## Structured errors
+
+The `ERROR` body has this fixed prefix followed by an optional message:
+
+| Offset | Size | Field | Definition |
+|---:|---:|---|---|
+| 0 | 4 | Code | Stable error code |
+| 4 | 4 | Detail | Operation-specific detail; zero if unused |
+| 8 | 4 | Message length | UTF-8 message byte count |
+| 12 | variable | Message | Human-readable diagnostic; may be empty |
+
+| Code | Name | Meaning |
+|---:|---|---|
+| `0x00000001` | INVALID_ARGUMENT | A field is invalid |
+| `0x00000002` | NOT_FOUND | Named object does not exist |
+| `0x00000003` | PERMISSION_DENIED | Access is not authorized |
+| `0x00000004` | NOT_DIRECTORY | Object is not a directory |
+| `0x00000005` | IS_DIRECTORY | Operation requires a regular file |
+| `0x00000006` | ALREADY_EXISTS | Name already exists |
+| `0x00000007` | UNSUPPORTED_OPERATION | Operation is unavailable |
+| `0x00000008` | IO_ERROR | Backend I/O failed |
+| `0x00000009` | STALE_HANDLE | Handle is invalid or no longer live |
+| `0x0000000a` | NO_SPACE | Storage is full |
+| `0x0000000b` | RESOURCE_EXHAUSTED | A resource limit was reached |
+| `0x0000000c` | PROTOCOL_ERROR | Message violates the wire contract |
+| `0x0000000d` | INTERNAL | Unclassified server failure |
+| `0x0000000e` | CANCELLED | Request stopped before completing |
+
+Error code assignments are stable within v2. Message text is diagnostic and must not be used for program logic. Error mapping to platform or FUSE errors remains to be specified with operations.
+
+## Handles and 64-bit quantities
+
+File and directory handles are opaque `u64` values scoped to a single live session. Zero is invalid. The peer that creates a handle returns it; the other peer echoes it in subsequent operations. Handles are not paths or persistent identifiers. A released handle must remain invalid for the rest of the session, and all handles become invalid when the session ends. Duplicate-release behavior remains pending operation definitions; allocation must respect the session limit below.
+
+File sizes and byte offsets are `u64` byte counts. Reads carry a `u64` offset and a `u32` requested length; successful read data is a length-prefixed byte array and may be shorter at end-of-file. No signed or 32-bit truncation is permitted. Operation body field order, read limits, partial-I/O rules and out-of-range behavior remain pending operation definitions.
+
+## Session negotiation and limits
+
+The Linux host is the sole request initiator and Android is the responder. Each transport connection carries at most one session. Before negotiation both peers accept only frames of 20–4096 bytes (the frame length excludes its four-byte prefix). The host sends HELLO as the first and only outstanding request; the responder sends exactly one HELLO response or closes the connection. No filesystem request is allowed until a successful HELLO. A handshake timeout or disconnect closes the connection; implementations use a finite local timeout.
+
+HELLO request and success response have the same fixed 16-byte body, with no trailing bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 1 | Minimum supported minor version |
+| 1 | 1 | Maximum supported minor version |
+| 2 | 2 | Reserved, zero |
+| 4 | 4 | Maximum accepted frame payload in bytes |
+| 8 | 4 | Maximum outstanding ordinary requests |
+| 12 | 4 | Capability bits |
+
+The request advertises host limits and supported minor range; the response selects one version by setting both minor fields to the selected value, and supplies the effective limits and capability intersection. The server selects the highest common minor version; in this draft both ranges are `0..0`. HELLO headers use major 2 and minor 0; after HELLO all headers use the selected minor. Unknown capability bits in a request are ignored and cleared in the response; a response must not set an unoffered bit. No capabilities are assigned in this draft, so implementations send zero. Filesystem operations cannot be assumed available merely because HELLO succeeds; operation capability assignments remain future work.
+
+Both advertised limits must be nonzero. The effective frame payload maximum is the minimum of both advertisements and 4096; it must be at least 64 bytes. The effective outstanding ordinary request limit is the minimum of both advertisements and 64; it must be at least one. The response carries these effective values. These limits apply in both directions after HELLO and include the 20-byte message header but exclude the four-byte transport prefix. Check lengths before allocation, including integer overflow; a frame exceeding the applicable limit terminates the connection. The sender must not exceed the outstanding limit; CANCEL has one separate reserved slot, permitting at most one outstanding CANCEL even when ordinary slots are full. HELLO and GOODBYE are not ordinary requests. A receiver must bound queued data and execution to these limits, reject further ordinary requests with `RESOURCE_EXHAUSTED` when it can safely respond, and close if it cannot safely do so. At most 64 file and directory handles combined may be live per session; attempts to exceed this return `RESOURCE_EXHAUSTED`. Error messages are limited to 256 UTF-8 bytes and must also fit the effective frame limit.
+
+Request IDs are nonzero and strictly increasing in request transmission order for the entire connection, including control requests; never reuse an ID even after completion. The host closes before exhausting IDs. Exactly one terminal response is sent per accepted request unless the transport fails. Responses may arrive out of order. An unknown response ID or duplicate response is a protocol failure and closes the session.
+
+A successful HELLO starts the session. To close gracefully, the host stops issuing requests, waits for all outstanding requests and cancellation responses, then sends GOODBYE with an empty body. The responder releases session resources, returns an empty GOODBYE response, and both sides close the transport. Unexpected disconnect, timeout, malformed control message, or protocol failure closes the transport, fails pending requests locally and releases all session handles. Reconnection starts a fresh handshake; outcomes of requests interrupted by disconnect may be unknown and mutations must not be blindly retried.
+
+### Version incompatibility
+
+A HELLO with an unsupported major, no overlapping minor range, invalid range, invalid limits, or a malformed body does not establish a session. The receiver closes without a response; a future compatible implementation may first send `PROTOCOL_ERROR` if it can safely identify a valid v2 request and frame. An unsupported major is never parsed as a v2 body or answered with a v2 error. A peer receiving an invalid HELLO response closes. No automatic downgrade or v1 retry is permitted on the same connection.
+
+## Cancellation
+
+CANCEL is a request with an eight-byte body containing the `u64` request ID to cancel. It targets an outstanding ordinary request on the same session, never HELLO, GOODBYE, or another CANCEL. Its successful response body is one byte: `0` means cancellation was accepted, `1` means the target was already complete or unknown, and `2` means cancellation was not possible. Other values are invalid. CANCEL has its own unique request ID and terminal response. The responder serializes the decision against the target's completion; its response and the target's terminal response can arrive in either order.
+
+An accepted cancellation means the target will terminate with `ERROR/CANCELLED` and no further effects will be initiated by that request. It does not roll back effects already performed, and is not proof that a mutation had no effect. If completion won the race, the target retains its normal terminal response. The caller must continue to consume the target response even after CANCEL succeeds. If the connection fails first, the target outcome is unknown. A timeout is a local policy, not proof of cancellation; the caller may send CANCEL or close the connection.
+
+## V1 proof-of-concept protocol (currently implemented)
+
+The following describes the existing v1 behavior and is not changed by this draft.
+
+### AOA identity
 
 The host initiates Android Open Accessory negotiation using control requests `GET_PROTOCOL` (vendor request 51), then `SEND_STRING` (52) for string indexes 0 through 5, and `START` (53). PlugFS identifies as:
 
@@ -15,15 +158,11 @@ The host initiates Android Open Accessory negotiation using control requests `GE
 
 The AOA protocol version must be at least 1. After START, the device disconnects and re-enumerates in accessory mode (Google VID `0x18d1`; accessory PID commonly `0x2d00`, accessory+ADB `0x2d01`). Hosts should wait for re-enumeration rather than assuming the original handle remains valid. Android's accessory filter advertises matching manufacturer/model strings.
 
-## Framing
+### Framing and echo
 
-Accessory bulk streams carry records as a 4-byte unsigned big-endian payload length followed by exactly that many bytes. Maximum payload is 4096 bytes; zero length and larger frames are invalid. Data frames are binary unless a command explicitly defines UTF-8 text.
+Accessory bulk streams carry records as a 4-byte unsigned big-endian payload length followed by exactly that many bytes. Maximum payload is 4096 bytes; zero length and larger frames are invalid. Data frames are binary unless a command explicitly defines UTF-8 text. A client sends `PING` in a single frame; the peer returns the same framed payload.
 
-## Echo
-
-A client sends the bytes `PING` in a single frame; the peer returns the same framed payload.
-
-## Downloads upload
+### Downloads upload
 
 The host starts one file upload with a single metadata frame:
 
@@ -36,6 +175,10 @@ The host starts one file upload with a single metadata frame:
 
 The phone replies with UTF-8 `READY` or `ERR\t<message>`. After `READY`, the host sends file bytes in one or more binary frames, each at most 4096 bytes, then sends UTF-8 `DONE`. The phone writes only a plain filename into `Downloads/PlugFS` through Android MediaStore and replies `OK\t<size>` after publishing the complete file. An error reply starts with `ERR\t`. A disconnect or invalid transfer removes any pending partial file. This command is a narrow file-copy smoke test, not a general filesystem API.
 
-## Versioning
+### Versioning
 
 The AOA identity version string and initial PlugFS protocol version are `1`. Future incompatible framing changes must increment the protocol major version and update both implementations. AOA transport version and PlugFS framing version are separate concepts; do not infer framing compatibility from AOA's GET_PROTOCOL value.
+
+## Pending Phase 02 work
+
+Remaining work includes capability assignments and bodies for filesystem operations and a decision on v1 retirement. Shared vectors and malformed-message tests cover the defined v2 envelope and control messages. The current responder executes requests sequentially and advertises one ordinary request slot; concurrent execution is Phase 03 work.

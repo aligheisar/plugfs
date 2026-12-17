@@ -12,8 +12,10 @@ class MainActivity : Activity() {
     private val usb by lazy { getSystemService(USB_SERVICE) as UsbManager }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (BuildConfig.DEBUG && intent?.action == Intent.ACTION_MAIN) {
-            sendBroadcast(Intent(PlugFSService.ACTION_DEBUG_TCP).setPackage(packageName))
+        if (BuildConfig.DEBUG && (intent?.action == Intent.ACTION_MAIN ||
+                (intent?.action == Intent.ACTION_VIEW && intent?.data?.scheme == "plugfs-debug" && intent?.data?.host == "v2"))) {
+            val version = if (intent?.action == Intent.ACTION_VIEW) "2" else "1"
+            sendBroadcast(Intent(PlugFSService.ACTION_DEBUG_TCP).setPackage(packageName).putExtra("protocolVersion", version))
             Handler(Looper.getMainLooper()).postDelayed({ finish() }, 1000)
             return
         }

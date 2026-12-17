@@ -54,14 +54,14 @@ Linux applications / VFS / Rust FUSE
 
 ## Phase 02 — Protocol v2
 
-- [ ] Specify binary headers, magic, version, opcodes, request IDs, lengths, byte order and string encoding.
-- [ ] Define structured errors, file/directory handles and 64-bit sizes and offsets.
-- [ ] Define handshake, version and capability negotiation, bounded message sizes and session lifecycle.
-- [ ] Define cancellation, resource limits and incompatible-version behavior.
-- [ ] Implement Rust and Kotlin codecs with shared binary test vectors.
-- [ ] Validate malformed messages and unknown operations.
-- [ ] Update simulator framing assumptions and define v1 migration or retirement.
-- [ ] Update [protocol specification](protocol/PROTOCOL.md).
+- [x] Specify binary headers, magic, version, opcodes, request IDs, lengths, byte order and string encoding (see [protocol specification](protocol/PROTOCOL.md)).
+- [x] Define structured errors, file/directory handles and 64-bit sizes and offsets (see [protocol specification](protocol/PROTOCOL.md)).
+- [x] Define handshake, version and capability negotiation, bounded message sizes and session lifecycle (see [protocol specification](protocol/PROTOCOL.md)).
+- [x] Define cancellation, resource limits and incompatible-version behavior (see [protocol specification](protocol/PROTOCOL.md)).
+- [x] Implement Rust and Kotlin codecs with shared binary test vectors.
+- [x] Validate malformed messages and unknown operations.
+- [x] Update simulator framing assumptions and define v1 migration or retirement.
+- [x] Update [protocol specification](protocol/PROTOCOL.md) with the remaining Phase 02 decisions.
 
 **Acceptance:** Both implementations exchange identical validated messages with explicit compatibility rules.
 

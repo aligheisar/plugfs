@@ -8,7 +8,8 @@ import android.content.Intent
 class DebugTcpReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (BuildConfig.DEBUG) {
-            context.startForegroundService(Intent(context, PlugFSService::class.java).setAction(PlugFSService.ACTION_DEBUG_TCP))
+            context.startForegroundService(Intent(context, PlugFSService::class.java).setAction(PlugFSService.ACTION_DEBUG_TCP)
+                .putExtra("protocolVersion", intent.getStringExtra("protocolVersion")))
         }
     }
 }

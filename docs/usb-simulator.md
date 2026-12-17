@@ -9,6 +9,29 @@ disconnects and re-enumerates with accessory VID/PID. The current protocol
 defines framed `PING` echo and the narrow `PUT1` upload; see
 [`protocol/PROTOCOL.md`](../protocol/PROTOCOL.md).
 
+## PlugFS framing in the simulator
+
+The simulated USB accessory is a v1 transport bridge, not a PlugFS protocol
+peer. Production Linux code negotiates AOA and uses the accessory bulk IN/OUT
+endpoints with the same v1 records as a physical phone: four-byte unsigned
+big-endian payload length followed by a nonempty payload of at most 4096 bytes.
+TCP read boundaries and USB transfer boundaries are independent; the bridge
+buffers TCP bytes until a complete record is available and returns the framed
+bytes from USB IN. It checks the length prefix and rejects zero or oversized
+records by closing the bridge client. It does not interpret `PING`, `PUT1`, or
+reply to either locally.
+
+The simulator connects this bulk stream to one debug client on loopback TCP
+port 45831. The Android emulator's debug service handles the actual v1
+application exchange. A missing bridge client does not produce a successful
+echo. Disconnect/reset clears buffered and partial bridge data, so an
+incomplete record is discarded with that connection.
+
+The simulator does not currently implement v2 HELLO or v2 envelope handling.
+The bridge's record-size check alone does not establish protocol compatibility.
+The debug bridge selects v1 by default; the `plugfs-debug://v2` debug-only deep link selects v2 explicitly. A v2 simulator mode must
+not probe or fall back between versions on the same connection.
+
 Linux `vhci_hcd` is an importing host controller. A device can be supplied by
 a server backed by a USB device controller (UDC), or by a purpose-built
 USB/IP simulator. The `usbip-vudc` module needs a gadget implementation;
@@ -167,3 +190,5 @@ before it starts the simulator. A later run with `usbutils` installed also
 verified both identities with `lsusb`, udev add and remove events, and the
 uploaded file's contents byte for byte while the production CLI was isolated
 from physical USB device nodes.
+
+For a v2 control-session check, run `PLUGFS_TEST_PROTOCOL=2 tests/simulator-e2e.sh emulator-5554` and open `plugfs-debug://v2` in the emulator when prompted. This exercises HELLO and GOODBYE through the USB/IP bridge; filesystem operations are not yet implemented.

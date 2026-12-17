@@ -4,6 +4,8 @@ set -euo pipefail
 # Explicitly scoped, privileged vhci_hcd integration run. Requires adb, an
 # already-running Android emulator, sudo -n, and plugfs-sim/plugfs built.
 SERIAL=${1:?usage: simulator-e2e.sh emulator-5554}
+PROTOCOL=${PLUGFS_TEST_PROTOCOL:-1}
+[[ "$PROTOCOL" == 1 || "$PROTOCOL" == 2 ]] || { echo "invalid PLUGFS_TEST_PROTOCOL" >&2; exit 2; }
 [[ "$SERIAL" =~ ^emulator-[0-9]+$ ]] || { echo "refusing non-emulator serial: $SERIAL" >&2; exit 2; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SIM="$ROOT/linux/target/debug/plugfs-sim"
@@ -95,7 +97,11 @@ else
 fi
 LOG_MARKER="PLUGFS_E2E_START_$$"
 adb -s "$SERIAL" shell log -p i -t PlugFS "$LOG_MARKER"
-echo "Open PlugFS in the emulator Device panel now; waiting for its debug receiver to connect."
+if [[ "$PROTOCOL" == 2 ]]; then
+    echo "Open plugfs-debug://v2 in PlugFS on the emulator; waiting for its debug receiver to connect."
+else
+    echo "Open PlugFS in the emulator Device panel now; waiting for its debug receiver to connect."
+fi
 for _ in {1..600}; do
     if adb -s "$SERIAL" logcat -d -s PlugFS | sed -n "/$LOG_MARKER/,$ p" | grep -q 'Debug simulator TCP connected'; then break; fi
     sleep .1
@@ -103,6 +109,11 @@ done
 adb -s "$SERIAL" logcat -d -s PlugFS | sed -n "/$LOG_MARKER/,$ p" | grep -q 'Debug simulator TCP connected' || {
     echo "debug TCP receiver did not connect; current AVD package may not include the debug receiver" >&2; exit 1;
 }
+if [[ "$PROTOCOL" == 2 ]]; then
+    run_usb v2-check --device "$SIM_TOPOLOGY"
+    echo "v2 simulator integration passed for $SERIAL"
+    exit 0
+fi
 run_usb probe --device "$SIM_TOPOLOGY"
 "$LSUSB" -d 18d1:2d00 | grep -q '18d1:2d00'
 run_usb echo --device "$SIM_TOPOLOGY"

@@ -48,7 +48,7 @@ class PlugFSService : Service() {
         startForeground(NOTIFICATION_ID, notification("Connecting"))
         if (intent?.action == ACTION_DISCONNECT) { disconnect(); return START_NOT_STICKY }
         if (intent?.action == ACTION_DEBUG_TCP) {
-            if (BuildConfig.DEBUG) startDebugTcpClient()
+            if (BuildConfig.DEBUG) startDebugTcpClient(intent.getStringExtra("protocolVersion") ?: "1")
             else stopIfIdle(startId)
             return START_NOT_STICKY
         }
@@ -65,7 +65,7 @@ class PlugFSService : Service() {
         running = true
         worker = thread(name = "plugfs-accessory") {
             try {
-                processStream(FileInputStream(opened.fileDescriptor), FileOutputStream(opened.fileDescriptor))
+                processStream(FileInputStream(opened.fileDescriptor), FileOutputStream(opened.fileDescriptor), protocolVersion(accessory))
             } catch (error: IOException) {
                 Log.i(TAG, "Accessory stream closed", error)
             } finally {
@@ -104,12 +104,21 @@ class PlugFSService : Service() {
         })
     }
 
-    private fun processStream(input: InputStream, output: OutputStream) =
-        protocol.process(input, output) { running }
+    private fun processStream(input: InputStream, output: OutputStream, version: String = "1") {
+        if (version == "2") V2Session().process(input, output) { running }
+        else protocol.process(input, output) { running }
+    }
+
+    private fun protocolVersion(accessory: UsbAccessory): String =
+        when (accessory.version) {
+            "1" -> "1"
+            "2" -> "2"
+            else -> throw IOException("Unsupported accessory protocol version")
+        }
 
     /** Debug-only local emulator bridge. Linux forwards simulator TCP port 45831 here. */
     @android.annotation.SuppressLint("NewApi")
-    private fun startDebugTcpClient() {
+    private fun startDebugTcpClient(version: String) {
         if (!BuildConfig.DEBUG || worker?.isAlive == true) return
         running = true
         updateNotification("Connecting to simulator")
@@ -120,7 +129,7 @@ class PlugFSService : Service() {
                 debugSocket = socket
                 val connected = socket
                 Log.i(TAG, "Debug simulator TCP connected")
-                processStream(connected.getInputStream(), connected.getOutputStream())
+                processStream(connected.getInputStream(), connected.getOutputStream(), version)
             } catch (error: IOException) {
                 Log.i(TAG, "Debug simulator TCP closed", error)
             } finally {
