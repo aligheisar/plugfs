@@ -67,13 +67,15 @@ Linux applications / VFS / Rust FUSE
 
 ## Phase 03 — Concurrent transport
 
-- [ ] Implement independent receive/transmit processing and serialized frame writes.
-- [ ] Multiplex multiple outstanding requests and out-of-order responses by request ID.
-- [ ] Implement bounded queues, backpressure, timeouts, cancellation and failure propagation.
-- [ ] Prevent bulk transfers from starving metadata requests.
-- [ ] Replace sequential Android execution with bounded concurrent execution; synchronize shared state.
-- [ ] Review simulator's 4 KiB frame and 16 KiB queue limits.
-- [ ] Test concurrent traffic, fragmentation, coalescing and disconnects with pending requests.
+- [x] Implement independent receive/transmit processing and serialized frame writes.
+- [x] Multiplex multiple outstanding requests and out-of-order responses by request ID.
+- [x] Implement bounded queues, backpressure, timeouts, cancellation and failure propagation.
+- [x] Prevent bulk transfers from starving metadata requests.
+- [x] Replace sequential Android execution with bounded concurrent execution; synchronize shared state.
+- [x] Review simulator's 4 KiB frame and 16 KiB queue limits.
+- [x] Test concurrent traffic, fragmentation, coalescing and disconnects with pending requests.
+
+The simulator retains its 4096-byte payload cap and separate 16 KiB byte queue per direction. The queue is a transport bound and does not determine the v2 request window. The Linux v2 batch check passed through USB/IP on emulator-5554 and over physical AOA on a Motorola moto g84 5G. Both device runs covered HELLO, pipelined requests, CANCEL for a completed target, and GOODBYE. The Linux transport tests cover fragmented and coalesced replies and EOF with a reply pending. Android tests cover active cancellation, backpressure, a stalled writer, a write failure, and worker interruption on disconnect. The device smoke tests did not inject a live disconnect.
 
 **Acceptance:** Parallel operations work without corruption, deadlocks or unbounded memory growth.
 

@@ -152,15 +152,26 @@ class V2ProtocolTest {
 
     private fun goodbyeRequest(id: Long) = V2Protocol.Message(0, V2Protocol.Kind.REQUEST, 2, id, byteArrayOf())
 
-    private fun runSession(messages: List<V2Protocol.Message>): ByteArray {
+    private fun runSession(messages: List<V2Protocol.Message>, waitForReplies: Boolean = true): ByteArray {
         val wire = messages.fold(byteArrayOf()) { acc, message -> acc + frame(V2Protocol.encode(message)) }
         val output = ByteArrayOutputStream()
-        V2Session().process(ByteArrayInputStream(wire), output) { true }
+        val replies = java.util.concurrent.CountDownLatch(messages.size)
+        val input = object : ByteArrayInputStream(wire) {
+            override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                val count = super.read(bytes, offset, length)
+                if (count < 0 && waitForReplies) check(replies.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                return count
+            }
+        }
+        val notifyingOutput = object : java.io.FilterOutputStream(output) {
+            override fun flush() { super.flush(); replies.countDown() }
+        }
+        V2Session().process(input, notifyingOutput) { true }
         return output.toByteArray()
     }
 
     private fun assertSessionFails(messages: List<V2Protocol.Message>) {
-        try { runSession(messages); fail("Expected IOException") } catch (_: IOException) { }
+        try { runSession(messages, false); fail("Expected IOException") } catch (_: IOException) { }
     }
 
     private fun decodeFrames(wire: ByteArray): List<V2Protocol.Message> {

@@ -2,31 +2,58 @@
 
 use crate::protocol;
 use rusb::{DeviceHandle, GlobalContext};
-use std::{io, time::Duration};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 pub struct BulkTransport<'a> {
+    reader: BulkReader<'a>,
+    writer: BulkWriter<'a>,
+}
+
+struct BulkReader<'a> {
     handle: &'a DeviceHandle<GlobalContext>,
     input: u8,
-    output: u8,
     pending: Vec<u8>,
+}
+
+struct BulkWriter<'a> {
+    handle: &'a DeviceHandle<GlobalContext>,
+    output: u8,
 }
 
 impl<'a> BulkTransport<'a> {
     pub fn new(handle: &'a DeviceHandle<GlobalContext>, input: u8, output: u8) -> Self {
         Self {
-            handle,
-            input,
-            output,
-            pending: Vec::new(),
+            reader: BulkReader {
+                handle,
+                input,
+                pending: Vec::new(),
+            },
+            writer: BulkWriter { handle, output },
         }
     }
 
+    /// One reader and one writer operate independently on distinct endpoints.
+    pub fn exchange_batch(
+        &mut self,
+        requests: &[Vec<u8>],
+        mut on_reply: impl FnMut(Vec<u8>) -> io::Result<()> + Send,
+    ) -> io::Result<()> {
+        let reader = &mut self.reader;
+        let writer = &mut self.writer;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        exchange_frames(
+            requests,
+            |payload| writer.write_until(&protocol::encode_frame(payload)?, deadline),
+            || reader.receive_until(deadline),
+            &mut on_reply,
+        )
+    }
+
     pub fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        write_all(bytes, |chunk| {
-            self.handle
-                .write_bulk(self.output, chunk, Duration::from_secs(5))
-                .map_err(io::Error::other)
-        })
+        self.writer.write_all(bytes)
     }
 
     pub fn send_frame(&mut self, payload: &[u8]) -> io::Result<()> {
@@ -34,12 +61,66 @@ impl<'a> BulkTransport<'a> {
     }
 
     pub fn receive_frame(&mut self) -> io::Result<Vec<u8>> {
-        read_frame(&mut self.pending, |chunk| {
+        self.reader.receive_frame()
+    }
+}
+
+impl BulkWriter<'_> {
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.write_until(bytes, Instant::now() + Duration::from_secs(5))
+    }
+
+    fn write_until(&mut self, bytes: &[u8], deadline: Instant) -> io::Result<()> {
+        write_all(bytes, |chunk| {
             self.handle
-                .read_bulk(self.input, chunk, Duration::from_secs(10))
+                .write_bulk(self.output, chunk, remaining(deadline)?)
                 .map_err(io::Error::other)
         })
     }
+}
+
+impl BulkReader<'_> {
+    fn receive_frame(&mut self) -> io::Result<Vec<u8>> {
+        self.receive_until(Instant::now() + Duration::from_secs(10))
+    }
+
+    fn receive_until(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
+        read_frame(&mut self.pending, |chunk| {
+            self.handle
+                .read_bulk(self.input, chunk, remaining(deadline)?)
+                .map_err(io::Error::other)
+        })
+    }
+}
+
+fn exchange_frames(
+    requests: &[Vec<u8>],
+    mut send: impl FnMut(&[u8]) -> io::Result<()>,
+    mut read: impl FnMut() -> io::Result<Vec<u8>> + Send,
+    mut on_reply: impl FnMut(Vec<u8>) -> io::Result<()> + Send,
+) -> io::Result<()> {
+    std::thread::scope(|scope| {
+        let receive = scope.spawn(|| {
+            for _ in requests {
+                on_reply(read()?)?;
+            }
+            Ok(())
+        });
+        let sent = requests.iter().try_for_each(|payload| send(payload));
+        let received = receive
+            .join()
+            .map_err(|_| io::Error::other("USB reader panicked"))?;
+        sent.and(received)
+    })
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    // libusb interprets a zero millisecond timeout as an infinite wait.
+    if remaining < Duration::from_millis(1) {
+        return Err(io::Error::from(io::ErrorKind::TimedOut));
+    }
+    Ok(remaining)
 }
 
 fn write_all(
@@ -105,6 +186,54 @@ impl crate::session::SessionTransport for BulkTransport<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_deadline_never_becomes_an_infinite_usb_timeout() {
+        let expired = Instant::now() - Duration::from_secs(1);
+        assert_eq!(
+            remaining(expired).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn concurrent_batch_propagates_disconnect_with_replies_pending() {
+        let (sent, received) = std::sync::mpsc::sync_channel(2);
+        let mut replies = Vec::new();
+        let complete = protocol::encode_frame(&[2]).unwrap();
+        let incomplete = protocol::encode_frame(&[1]).unwrap();
+        let joined = [complete, incomplete[..4].to_vec()].concat();
+        let mut fragments = [joined[..2].to_vec(), joined[2..].to_vec()].into_iter();
+        let mut pending = Vec::new();
+        let mut first = true;
+        let error = exchange_frames(
+            &[vec![1], vec![2]],
+            |bytes| {
+                sent.send(bytes[0]).unwrap();
+                Ok(())
+            },
+            move || {
+                if std::mem::take(&mut first) {
+                    assert_eq!(received.recv_timeout(Duration::from_secs(1)).unwrap(), 1);
+                    assert_eq!(received.recv_timeout(Duration::from_secs(1)).unwrap(), 2);
+                }
+                read_frame(&mut pending, |buffer| {
+                    let Some(chunk) = fragments.next() else {
+                        return Ok(0);
+                    };
+                    buffer[..chunk.len()].copy_from_slice(&chunk);
+                    Ok(chunk.len())
+                })
+            },
+            |reply| {
+                replies.push(reply);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(replies, [vec![2]]);
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
 
     #[derive(Default)]
     struct FrameReader {

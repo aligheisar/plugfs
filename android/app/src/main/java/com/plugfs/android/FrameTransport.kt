@@ -32,6 +32,7 @@ internal class FrameTransport(private val input: InputStream, private val output
         }
     }
 
+    @Synchronized
     fun writeFrame(payload: ByteArray) {
         if (payload.isEmpty() || payload.size > ProtocolSession.MAX_FRAME_SIZE) throw IOException("Invalid response frame")
         val frame = ByteBuffer.allocate(HEADER_SIZE + payload.size)
