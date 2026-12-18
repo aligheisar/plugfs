@@ -49,17 +49,21 @@ Values are stable within major version 2. Unassigned values are reserved. These 
 | `0x20` | OPEN | request/response | Read-only storage |
 | `0x21` | READ | request/response | Read-only storage |
 | `0x22` | RELEASE | request/response | Read-only storage |
-| `0x30` | CREATE | request/response | Reserved for later phase |
-| `0x31` | WRITE | request/response | Reserved for later phase |
-| `0x32` | TRUNCATE | request/response | Reserved for later phase |
-| `0x33` | FLUSH | request/response | Reserved for later phase |
-| `0x34` | FSYNC | request/response | Reserved for later phase |
-| `0x35` | SETATTR | request/response | Reserved for later phase |
-| `0x36` | MKDIR | request/response | Reserved for later phase |
-| `0x37` | RMDIR | request/response | Reserved for later phase |
-| `0x38` | UNLINK | request/response | Reserved for later phase |
-| `0x39` | RENAME | request/response | Reserved for later phase |
+| `0x23` | OPEN_WRITE | request/response | Writable storage |
+| `0x30` | CREATE | request/response | Writable storage |
+| `0x31` | WRITE | request/response | Writable storage |
+| `0x32` | TRUNCATE | request/response | Writable storage |
+| `0x33` | FLUSH | request/response | Writable storage |
+| `0x34` | FSYNC | request/response | Writable storage |
+| `0x35` | SETATTR | request/response | Writable storage |
+| `0x36` | MKDIR | request/response | Writable storage |
+| `0x37` | RMDIR | request/response | Writable storage |
+| `0x38` | UNLINK | request/response | Writable storage |
+| `0x39` | RENAME | request/response | Writable storage |
 | `0x3a` | STATFS | request/response | Read-only storage |
+| `0x3b` | CHECK_WRITE | request/response | Writable storage |
+| `0x3c` | RENAME_NOREPLACE | request/response | Writable storage |
+| `0x3d` | FSYNCDIR | request/response | Writable storage |
 
 Successful responses echo the request's opcode and request ID and carry that operation's success body. A failed operation has kind `response`, opcode `ERROR`, and the same request ID. A request using an unknown or unsupported opcode receives `ERROR/UNSUPPORTED_OPERATION` when the request ID can be safely read. Malformed envelopes or control messages close the session; an unknown operation in an established session receives `UNSUPPORTED_OPERATION` when a response can be sent safely.
 
@@ -97,6 +101,10 @@ The `ERROR` body has this fixed prefix followed by an optional message:
 | `0x0000000c` | PROTOCOL_ERROR | Message violates the wire contract |
 | `0x0000000d` | INTERNAL | Unclassified server failure |
 | `0x0000000e` | CANCELLED | Request stopped before completing |
+| `0x00000010` | BUSY | A conflicting handle is open |
+| `0x00000011` | CROSS_DEVICE | Cross-directory rename is unavailable |
+| `0x00000012` | FILE_TOO_LARGE | The backend cannot represent the resulting file size |
+| `0x00000013` | DIRECTORY_NOT_EMPTY | The operation requires an empty directory |
 
 Error code assignments are stable within v2. Message text is diagnostic and must not be used for program logic. Error mapping to platform or FUSE errors remains to be specified with operations.
 
@@ -145,6 +153,72 @@ never advance a shared cursor visible to the client. Providers without
 seekable file descriptors return UNSUPPORTED_OPERATION on OPEN. Handle
 allocation and release cannot be cancelled once their worker starts.
 
+## Writable storage operations
+
+Capability bit 1 (mask `0x00000002`) requires bit 0 and a negotiated maximum
+frame of at least 554 bytes. It indicates protocol support. Android additionally
+requires explicit write approval for the connection. For a picker-selected
+folder it also requires a persisted write grant. The host can poll CHECK_WRITE to wait for approval.
+
+| Operation | Request | Successful response |
+|---|---|---|
+| OPEN_WRITE | `u64 object`, `u8 flags` | `u64 file_handle` |
+| CREATE | `u64 parent`, string basename, `u8 flags` | `u64 file_handle`, metadata |
+| WRITE | `u64 file_handle`, `u64 offset`, `u32 length`, data | `u32 bytes_written` |
+| TRUNCATE | `u64 object`, `u64 size` | Metadata |
+| FLUSH | `u64 file_handle` | Empty |
+| FSYNC | `u64 file_handle` | Empty |
+| SETATTR | `u64 object`, `u64 size`, `u64 file_handle_or_zero` | Metadata |
+| MKDIR | `u64 parent`, string basename | Metadata |
+| RMDIR | `u64 parent`, string basename | Empty |
+| UNLINK | `u64 parent`, string basename | Empty |
+| RENAME | `u64 source_parent`, string source, `u64 destination_parent`, string destination | Empty |
+| CHECK_WRITE | Empty | Empty |
+| RENAME_NOREPLACE | Same as RENAME | Empty |
+| FSYNCDIR | `u64 directory_handle` | Empty |
+
+OPEN_WRITE returns a seekable read/write handle. Flag bit 0 enables append
+(choose EOF at each WRITE), and bit 1 requests truncation during open. CREATE
+creates a new empty regular file and accepts only bit 0. Unknown flag bits
+are invalid. WRITE length is 1 through the negotiated frame size minus 40.
+A short WRITE acknowledges only the reported prefix, and offsets and sizes
+are bounded by the signed 64-bit descriptor range. SETATTR supports size
+changes only. A nonzero handle must belong to the supplied object and be
+writable. READ and RELEASE use the same bodies for either kind of handle.
+
+Android serializes mutations within a session. MKDIR and CREATE fail on a
+name collision. Both backends implement UNLINK for regular files and
+RENAME_NOREPLACE fails with ALREADY_EXISTS when the destination exists.
+RENAME of a path to itself succeeds if the source exists.
+
+- The private PlugFS workspace uses native nonrecursive deletion and
+  same-filesystem rename, including cross-directory moves and atomic
+  replacement. Existing file descriptors remain attached to their original
+  data after unlink or replacement. Directory removal requires an empty
+  directory. Removing or replacing an open directory returns BUSY.
+- On a picker-selected SAF tree, UNLINK and RENAME require closed files.
+  RMDIR returns UNSUPPORTED_OPERATION because Android's external-storage
+  provider deletes directories recursively. RENAME supports regular files
+  in the same directory with a vacant destination. Existing destinations
+  return ALREADY_EXISTS, cross-directory moves return CROSS_DEVICE, and
+  directory renames return UNSUPPORTED_OPERATION. The provider may adjust
+  names or reject a mutation if another Android app changes the same folder
+  concurrently. PlugFS cannot guarantee isolation from those writers.
+
+A WRITE reply confirms descriptor acceptance, which can include buffered
+data. FLUSH checks the handle and current access. FSYNC on a writable handle
+calls descriptor fsync for file data and metadata. To persist a workspace
+rename, sync the new file before rename and sync affected parent directories
+afterward using FSYNCDIR. SAF returns UNSUPPORTED_OPERATION for FSYNCDIR.
+Direct I/O sends writes through to Android before
+acknowledging them to the Linux application. When a Linux write spans frames,
+it can return the length of the confirmed prefix. There is no rollback for
+completed writes or for provider mutations following loss of connectivity.
+A missing reply leaves the current operation's result unknown. Hosts must
+reconcile by inspecting the folder after reconnecting and must never replay
+the operation automatically. Once dispatched, mutating requests cannot be
+cancelled.
+
 ## Session negotiation and limits
 
 The Linux host is the sole request initiator and Android is the responder. Each transport connection carries at most one session. Before negotiation both peers accept only frames of 20–4096 bytes (the frame length excludes its four-byte prefix). The host sends HELLO as the first and only outstanding request; the responder sends exactly one HELLO response or closes the connection. No filesystem request is allowed until a successful HELLO. A handshake timeout or disconnect closes the connection; implementations use a finite local timeout.
@@ -160,9 +234,9 @@ HELLO request and success response have the same fixed 16-byte body, with no tra
 | 8 | 4 | Maximum outstanding ordinary requests |
 | 12 | 4 | Capability bits |
 
-The request advertises host limits and supported minor range; the response selects one version by setting both minor fields to the selected value, and supplies the effective limits and capability intersection. The server selects the highest common minor version; in this draft both ranges are `0..0`. HELLO headers use major 2 and minor 0; after HELLO all headers use the selected minor. Unknown capability bits in a request are ignored and cleared in the response; a response must not set an unoffered bit. The read-only storage capability is defined above.
+The request advertises host limits and supported minor range; the response selects one version by setting both minor fields to the selected value, and supplies the effective limits and capability intersection. The server selects the highest common minor version; in this draft both ranges are `0..0`. HELLO headers use major 2 and minor 0; after HELLO all headers use the selected minor. Unknown capability bits in a request are ignored and cleared in the response; a response must not set an unoffered bit. Storage capabilities are defined above.
 
-Both advertised limits must be nonzero. The effective frame payload maximum is the minimum of both advertisements and 4096; it must be at least 64 bytes. The effective outstanding ordinary request limit is the minimum of both advertisements and 64; it must be at least one. The response carries these effective values. These limits apply in both directions after HELLO and include the 20-byte message header but exclude the four-byte transport prefix. Check lengths before allocation, including integer overflow; a frame exceeding the applicable limit terminates the connection. The sender must not exceed the outstanding limit; CANCEL has one separate reserved slot, permitting at most one outstanding CANCEL even when ordinary slots are full. HELLO and GOODBYE are not ordinary requests. A receiver must bound queued data and execution to these limits, reject further ordinary requests with `RESOURCE_EXHAUSTED` when it can safely respond, and close if it cannot safely do so. At most 32 file and directory handles combined may be live per session; attempts to exceed this return `RESOURCE_EXHAUSTED`. The Android backend also caps object IDs at 8192 per session, including root. Error messages are limited to 256 UTF-8 bytes and must also fit the effective frame limit.
+Both advertised limits must be nonzero. The effective frame payload maximum is the minimum of both advertisements and 4096; it must be at least 64 bytes. The effective outstanding ordinary request limit is the minimum of both advertisements and 64; it must be at least one. The response carries these effective values. These limits apply in both directions after HELLO and include the 20-byte message header but exclude the four-byte transport prefix. Check lengths before allocation, including integer overflow; a frame exceeding the applicable limit terminates the connection. The sender must not exceed the outstanding limit; CANCEL has one separate reserved slot, permitting at most one outstanding CANCEL even when ordinary slots are full. HELLO and GOODBYE are not ordinary requests. A receiver must bound queued data and execution to these limits, reject further ordinary requests with `RESOURCE_EXHAUSTED` when it can safely respond, and close if it cannot safely do so. At most 32 file and directory handles combined may be live per session; attempts to exceed this return `RESOURCE_EXHAUSTED`. The Android backend also caps live object IDs at 8192 per session, including root, and never reuses IDs. Error messages are limited to 256 UTF-8 bytes and must also fit the effective frame limit.
 
 Request IDs are nonzero and strictly increasing in request transmission order for the entire connection, including control requests; never reuse an ID even after completion. The host closes before exhausting IDs. Exactly one terminal response is sent per accepted request unless the transport fails. Responses may arrive out of order. An unknown response ID or duplicate response is a protocol failure and closes the session.
 
@@ -220,4 +294,4 @@ The AOA identity version string and initial PlugFS protocol version are `1`. Fut
 
 ## Pending Phase 02 work
 
-Remaining work includes capability assignments and bodies for filesystem operations and a decision on v1 retirement. Shared vectors and malformed-message tests cover the defined v2 envelope and control messages. The responder processes up to four ordinary requests concurrently and serializes frames through a bounded writer queue. With a negotiated window of at least two, READ and WRITE together can occupy at most the window minus one, leaving a slot for metadata. A one-slot peer remains supported. The current dispatcher exposes no filesystem operations.
+The decision on v1 retirement remains open. Shared vectors and malformed-message tests cover the defined v2 envelope and control messages. The responder processes up to four ordinary requests concurrently and serializes frames through a bounded writer queue. With a negotiated window of at least two, READ and WRITE together can occupy at most the window minus one, leaving a slot for metadata. A one-slot peer remains supported.

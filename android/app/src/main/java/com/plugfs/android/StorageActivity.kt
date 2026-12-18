@@ -23,30 +23,61 @@ class StorageActivity : Activity() {
             setPadding(padding, padding, padding, padding)
         }
         layout.addView(TextView(this).apply {
-            text = message ?: if (folder == null) "Choose a folder to share read-only."
+            text = message ?: if (folder == null) "Choose a folder to share."
             else "Shared folder: ${android.provider.DocumentsContract.getTreeDocumentId(folder)}"
         })
         layout.addView(Button(this).apply {
             text = "Choose folder"
             setOnClickListener {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                    GRANT_MODES or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
                 ), PICK_FOLDER)
             }
         })
+        for (writable in listOf(false, true)) {
+            val mode = if (writable) "read and write" else "read"
+            layout.addView(Button(this).apply {
+                text = "Allow $mode access for this USB connection"
+                val hasWriteGrant = contentResolver.persistedUriPermissions.any { it.uri == folder && it.isWritePermission }
+                isEnabled = folder != null && candidate != null && !candidate.authorized && (!writable || hasWriteGrant)
+                setOnClickListener {
+                    message = try {
+                        if (StorageAccess.approve(this@StorageActivity, checkNotNull(candidate), checkNotNull(folder), writable)) {
+                            "USB $mode access approved."
+                        } else {
+                            "Reconnect USB to approve access."
+                        }
+                    } catch (_: SecurityException) {
+                        "Folder access expired. Choose the folder again."
+                    } catch (_: StorageFailure) {
+                        "Folder write access expired. Choose the folder again."
+                    }
+                    refresh()
+                }
+            })
+        }
         layout.addView(Button(this).apply {
-            text = "Allow read access for this USB connection"
-            isEnabled = folder != null && candidate != null && !candidate.authorized
+            text = "Share PlugFS workspace (read and write)"
+            isEnabled = candidate != null && !candidate.authorized
             setOnClickListener {
                 message = try {
-                    if (StorageAccess.approve(this@StorageActivity, checkNotNull(candidate), checkNotNull(folder))) {
-                        "Read access approved for this USB connection."
+                    if (StorageAccess.approveWorkspace(this@StorageActivity, checkNotNull(candidate))) {
+                        "USB access approved for the private PlugFS workspace."
                     } else {
                         "Reconnect USB to approve access."
                     }
-                } catch (_: SecurityException) {
-                    "Folder access expired. Choose the folder again."
+                } catch (_: java.io.IOException) {
+                    "Could not open the PlugFS workspace."
                 }
+                refresh()
+            }
+        })
+        layout.addView(Button(this).apply {
+            text = "End USB access"
+            isEnabled = candidate?.authorized == true
+            setOnClickListener {
+                endConnection()
+                message = "USB access ended."
                 refresh()
             }
         })
@@ -62,14 +93,21 @@ class StorageActivity : Activity() {
         setContentView(layout)
     }
 
-    private fun revoke() {
+    private fun endConnection() {
         StorageAccess.current?.let { connection ->
             val session = StorageAccess.end(connection)
             if (session != null) kotlin.concurrent.thread(name = "plugfs-revoke") { session.close() }
         }
+    }
+
+    private fun revoke() {
+        endConnection()
         StorageAccess.folder(this)?.let { uri ->
             try {
-                contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val grant = contentResolver.persistedUriPermissions.firstOrNull { it.uri == uri }
+                val modes = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    (if (grant?.isWritePermission == true) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+                contentResolver.releasePersistableUriPermission(uri, modes)
             } catch (_: SecurityException) {
                 // Android already removed the grant.
             }
@@ -88,8 +126,10 @@ class StorageActivity : Activity() {
         try {
             if (StorageAccess.folder(this) != uri) {
                 if (StorageAccess.folder(this) != null) revoke()
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            val modes = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                (if (data.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+            contentResolver.takePersistableUriPermission(uri, modes)
             message = null
         } catch (_: SecurityException) {
             message = "Android did not grant persistent folder access."
@@ -97,6 +137,7 @@ class StorageActivity : Activity() {
     }
 
     private companion object {
+        const val GRANT_MODES = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         const val PICK_FOLDER = 1
     }
 }

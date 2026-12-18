@@ -2,6 +2,7 @@ package com.plugfs.android
 
 import android.content.Context
 import android.net.Uri
+import java.io.File
 
 /** One approval window per physical v2 connection. Kept only in this process. */
 internal object StorageAccess {
@@ -11,6 +12,8 @@ internal object StorageAccess {
         @Volatile
         internal var session: StorageSession? = null
     }
+
+    private var workspaceSession: StorageSession? = null
 
     @Volatile
     var current: Connection? = null
@@ -23,11 +26,25 @@ internal object StorageAccess {
     }
 
     @Synchronized
-    fun approve(context: Context, connection: Connection, uri: Uri): Boolean {
+    fun approve(context: Context, connection: Connection, uri: Uri, writable: Boolean = false): Boolean {
         if (current !== connection || connection.session != null) return false
         val tree = SafStorageTree(context.contentResolver, uri)
         tree.checkGrant()
-        connection.session = StorageSession(tree) { connection.authorized }
+        if (writable) tree.checkWriteGrant()
+        connection.session = StorageSession(tree, writable) { connection.authorized }
+        connection.authorized = true
+        return true
+    }
+
+    @Synchronized
+    fun approveWorkspace(context: Context, connection: Connection): Boolean {
+        if (current !== connection || connection.session != null) return false
+        // Finish a disconnected session's last mutation before handing the workspace to the next host.
+        workspaceSession?.close()
+        val tree = WorkspaceStorageTree(File(context.filesDir, "usb-workspace"))
+        val session = StorageSession(tree, writable = true) { connection.authorized }
+        workspaceSession = session
+        connection.session = session
         connection.authorized = true
         return true
     }

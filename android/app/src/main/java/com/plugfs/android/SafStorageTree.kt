@@ -66,6 +66,52 @@ internal class SafStorageTree(
         }
     }
 
+    override fun checkWriteGrant() {
+        if (resolver.persistedUriPermissions.none { it.uri == grant && it.isWritePermission }) {
+            throw StorageFailure(3, "Folder write access was revoked")
+        }
+    }
+
+    override fun openWrite(key: String): WritableFile {
+        val descriptor = resolver.openFileDescriptor(checkedDocument(key), "rw") ?: throw FileNotFoundException()
+        return DescriptorFile(descriptor)
+    }
+
+    override fun create(parent: String, name: String, directory: Boolean): StorageEntry {
+        val mime = if (directory) Document.MIME_TYPE_DIR else "application/octet-stream"
+        val uri = providerCall { DocumentsContract.createDocument(resolver, checkedDocument(parent), mime, name) }
+            ?: throw IOException("Provider could not create document")
+        try {
+            val entry = stat(DocumentsContract.getDocumentId(uri))
+            if (entry.name != name || entry.directory != directory) throw StorageFailure(6, "Provider changed requested name")
+            return entry
+        } catch (error: Exception) {
+            // A directory may have gained children outside this session. Never recursively delete it.
+            if (!directory) runCatching { delete(DocumentsContract.getDocumentId(uri)) }
+            throw error
+        }
+    }
+
+    override fun delete(key: String) {
+        if (!providerCall { DocumentsContract.deleteDocument(resolver, checkedDocument(key)) }) {
+            throw IOException("Provider could not delete document")
+        }
+    }
+
+    override fun rename(key: String, name: String): StorageEntry {
+        val uri = providerCall { DocumentsContract.renameDocument(resolver, checkedDocument(key), name) }
+            ?: throw IOException("Provider could not rename document")
+        return stat(DocumentsContract.getDocumentId(uri))
+    }
+
+    private inline fun <T> providerCall(operation: () -> T): T = try {
+        operation()
+    } catch (error: IllegalStateException) {
+        throw IOException("Document provider operation failed", error)
+    } catch (_: UnsupportedOperationException) {
+        throw StorageFailure(7, "Provider operation unsupported")
+    }
+
     private fun checkedDocument(key: String): Uri {
         val uri = document(key)
         if (key != root && !DocumentsContract.isChildDocument(resolver, rootUri, uri)) {

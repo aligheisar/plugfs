@@ -4,11 +4,12 @@ import java.io.FileNotFoundException
 import java.io.IOException
 
 internal class V2Storage(private val session: () -> StorageSession?) {
-    fun execute(request: V2Protocol.Message, frameLimit: Int): V2Protocol.Message {
+    fun execute(request: V2Protocol.Message, frameLimit: Int, writeEnabled: Boolean = false): V2Protocol.Message {
         val opcode = request.opcode
         val budget = frameLimit - V2Protocol.HEADER_SIZE
         return try {
             if (opcode !in operations) throw StorageFailure(7, "Unsupported operation")
+            if (opcode in writeOperations && !writeEnabled) throw StorageFailure(7, "Write capability was not negotiated")
             val input = V2Protocol.BodyReader(request.body)
             val storage = session() ?: throw SecurityException()
             val output = V2Protocol.BodyWriter()
@@ -41,6 +42,58 @@ internal class V2Storage(private val session: () -> StorageSession?) {
                     output.raw(storage.readAt(handle, offset, count.toInt()))
                 }
                 0x22 -> storage.releaseWire(input.singleId(), directory = false)
+                0x23 -> {
+                    val id = input.validated { id() }
+                    val flags = input.flags(3)
+                    input.finish()
+                    output.u64(storage.openWrite(id, flags and 1 != 0, flags and 2 != 0))
+                }
+                0x30, 0x36 -> {
+                    val parent = input.validated { id() }
+                    val name = input.validated { string() }
+                    val append = opcode == 0x30 && input.flags(1) != 0
+                    input.finish()
+                    val (entry, handle) = storage.create(parent, name, opcode == 0x36, append)
+                    if (handle != null) output.u64(handle)
+                    output.raw(encode(entry))
+                }
+                0x31 -> {
+                    val handle = input.validated { id() }
+                    val offset = input.validated { u64() }
+                    val count = input.validated { u32() }
+                    require(count in 1..(budget - 20).toLong())
+                    val data = input.validated { raw(count.toInt()) }
+                    input.finish()
+                    output.u32(storage.write(handle, offset, data).toLong())
+                }
+                0x32, 0x35 -> {
+                    val id = input.validated { id() }
+                    val size = input.validated { u64() }
+                    val handle = if (opcode == 0x35) input.validated { u64() } else 0
+                    require(handle >= 0)
+                    input.finish()
+                    output.raw(encode(storage.resize(id, size, handle)))
+                }
+                0x33, 0x34 -> storage.flush(input.singleId(), opcode == 0x34)
+                0x37, 0x38 -> {
+                    val parent = input.validated { id() }
+                    val name = input.validated { string() }
+                    input.finish()
+                    storage.remove(parent, name, opcode == 0x37)
+                }
+                0x3d -> storage.syncDirectory(input.singleId())
+                0x39, 0x3c -> {
+                    val parent = input.validated { id() }
+                    val name = input.validated { string() }
+                    val destination = input.validated { id() }
+                    val newName = input.validated { string() }
+                    input.finish()
+                    storage.rename(parent, name, destination, newName, noReplace = opcode == 0x3c)
+                }
+                0x3b -> {
+                    input.finish()
+                    storage.checkWritable()
+                }
                 0x3a -> {
                     input.finish()
                     storage.stat()
@@ -72,6 +125,8 @@ internal class V2Storage(private val session: () -> StorageSession?) {
         }.toByteArray()
     }
 
+    private fun V2Protocol.BodyReader.flags(mask: Int) = validated { u8().also { require(it and mask == it) } }
+
     private fun V2Protocol.BodyReader.id(): Long = u64().also { require(it > 0) }
     private fun V2Protocol.BodyReader.singleId(): Long = validated { id().also { requireFinished() } }
     private fun V2Protocol.BodyReader.finish() = validated { requireFinished() }
@@ -91,8 +146,11 @@ internal class V2Storage(private val session: () -> StorageSession?) {
 
     companion object {
         const val CAPABILITY = 1L
+        const val WRITE_CAPABILITY = 2L
         const val MIN_FRAME = 512
-        private val operations = setOf(0x10, 0x11, 0x12, 0x13, 0x14, 0x20, 0x21, 0x22, 0x3a)
-        val handleChanges = setOf(0x12, 0x14, 0x20, 0x22)
+        const val MIN_WRITE_FRAME = 554
+        private val writeOperations = (0x30..0x39).toSet() + setOf(0x23, 0x3b, 0x3c, 0x3d)
+        private val operations = writeOperations + setOf(0x10, 0x11, 0x12, 0x13, 0x14, 0x20, 0x21, 0x22, 0x3a)
+        val handleChanges = writeOperations + setOf(0x12, 0x14, 0x20, 0x22)
     }
 }

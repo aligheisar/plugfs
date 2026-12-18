@@ -60,6 +60,7 @@ internal class V2Session(
         var frameLimit = V2Protocol.MAX_FRAME_SIZE
         var requestLimit = 1
         var storageEnabled = false
+        var writeEnabled = false
         var closed = false
         fun send(message: V2Protocol.Message, written: (() -> Unit)? = null) {
             failure.get()?.let { throw it }
@@ -91,10 +92,11 @@ internal class V2Session(
                         if (peerFrame == 0L || peerRequests == 0L || effectiveFrame < 64 || effectiveRequests < 1) throw IOException("Invalid HELLO limits")
                         storageEnabled = storage != null && effectiveFrame >= V2Storage.MIN_FRAME &&
                             (readU32(body, 12) and V2Storage.CAPABILITY) != 0L
+                        writeEnabled = storageEnabled && effectiveFrame >= V2Storage.MIN_WRITE_FRAME && (readU32(body, 12) and V2Storage.WRITE_CAPABILITY) != 0L
                         frameLimit = effectiveFrame
                         requestLimit = effectiveRequests
                         send(V2Protocol.Message(0, V2Protocol.Kind.RESPONSE, HELLO, message.requestId,
-                            V2Protocol.BodyWriter().apply { u8(0); u8(0); u16(0); u32(effectiveFrame.toLong()); u32(effectiveRequests.toLong()); u32(if (storageEnabled) V2Storage.CAPABILITY else 0) }.toByteArray()))
+                            V2Protocol.BodyWriter().apply { u8(0); u8(0); u16(0); u32(effectiveFrame.toLong()); u32(effectiveRequests.toLong()); u32((if (storageEnabled) V2Storage.CAPABILITY else 0) or (if (writeEnabled) V2Storage.WRITE_CAPABILITY else 0)) }.toByteArray()))
                         established = true
                     }
                     GOODBYE -> {
@@ -155,7 +157,7 @@ internal class V2Session(
                                     }
                                     val response = when {
                                         cancelled -> null
-                                        storageEnabled -> checkNotNull(storage).execute(message, frameLimit)
+                                        storageEnabled -> checkNotNull(storage).execute(message, frameLimit, writeEnabled)
                                         else -> execute(message)
                                     }
                                     if (response != null &&

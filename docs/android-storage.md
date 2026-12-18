@@ -1,7 +1,7 @@
 # Android storage and USB approval
 
 PlugFS uses Android's Storage Access Framework (SAF) for one user-selected,
-read-only directory from the system External Storage provider. Open PlugFS,
+directory from the system External Storage provider. Open PlugFS,
 choose a folder, and confirm the Android picker. When a physical v2 accessory
 connection is active, open PlugFS from its notification or launcher and select
 **Allow read access for this USB connection**. Choose **Revoke folder access**
@@ -43,9 +43,18 @@ ambiguous provider names are excluded from listings. A session is limited to
 hold bounded snapshots and return paged metadata. Files are read at explicit
 offsets through seekable descriptors. A provider returning a pipe cannot
 serve a filesystem OPEN.
-Writable flags describe provider operations and do not establish random-write,
-atomic rename, or durability semantics. The selected grant is read-only,
-so random writes are unavailable. [ContentResolver descriptor contract](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,%20java.lang.String))
+For a writable mount, select **Allow read and write access for this USB
+connection** after granting write access in the picker. SAF supports random
+writes on seekable descriptors. Its directory operations and replacement
+semantics are narrower than those of a native filesystem. [ContentResolver descriptor contract](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,%20java.lang.String))
+
+**Share PlugFS workspace (read and write)** authorizes a separate root in
+PlugFS's private data directory. This root is managed exclusively by PlugFS,
+so native rename can atomically replace an existing file, and directory
+removal can require an empty directory. It does not expose any other app
+data. No Android storage permission is needed for this root. See the
+[writable protocol](../protocol/PROTOCOL.md#writable-storage-operations)
+for backend-specific behavior.
 
 ## Device smoke test
 

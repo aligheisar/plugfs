@@ -125,15 +125,39 @@ both the emulator and the physical device.
 
 ## Phase 06 — Read-write filesystem
 
-- [ ] Implement CREATE, offset-based WRITE, TRUNCATE, FLUSH, supported FSYNC and SETATTR.
-- [ ] Support partial I/O, files larger than 4 GiB and multiple open handles.
-- [ ] Implement MKDIR, RMDIR, UNLINK and RENAME.
-- [ ] Define overwrite, atomicity, write acknowledgement and durability semantics.
-- [ ] Handle insufficient storage, conflicts, interrupted writes and unsupported operations.
-- [ ] Avoid blindly retrying non-idempotent operations.
-- [ ] Enable writable FUSE and test copying both ways, editing, deletion and atomic-save workflows.
+- [x] Implement CREATE, offset-based WRITE, TRUNCATE, FLUSH, supported FSYNC and size-only SETATTR.
+- [x] Support partial I/O, files larger than 4 GiB and multiple open handles.
+- [x] Implement MKDIR, RMDIR, UNLINK and RENAME. The private workspace supports nonrecursive directory removal and directory moves.
+- [x] Define overwrite, atomicity, write acknowledgement and durability semantics.
+- [x] Handle insufficient storage, conflicts, interrupted writes and unsupported operations.
+- [x] Avoid blindly retrying non-idempotent operations.
+- [x] Enable writable FUSE and test copying both ways, editing, deletion and atomic-save workflows.
 
 **Acceptance:** Ordinary file management works safely within backend capabilities.
+
+The SAF writable mount smoke test passed on the Android 12 emulator over
+USB/IP and the Moto g84 5G over physical AOA. Each run used a dedicated test
+folder and checked copying, writes beyond 4 GiB, simultaneous handles, fsync,
+truncation, append, conflict handling and deletion. An attempted replacement
+on SAF failed with the original intact. Simulator disconnect testing preserved
+confirmed data and returned an I/O error to the writer. Revoking the phone's
+folder grant denied further sync on an open handle. A backend unit test
+injected a short write and a disk-full error without filling either device.
+
+The private workspace smoke test passed on the emulator first, then on the
+Moto g84 5G over physical AOA. It checked the read/write workflow plus atomic
+replacement with the original file held open, directory fsync, a directory
+rename with an open descendant, cross-directory moves and empty-directory
+removal. Removing a nonempty directory failed. A physical USB check also
+verified rename-without-replacement for an occupied and a vacant destination.
+
+Atomic replacement, directory removal and directory moves use PlugFS's
+private workspace. Picker-selected folders retain the SAF behavior because
+the external-storage provider chooses a unique destination on rename and
+recursively deletes directories. [AOSP FileSystemProvider](https://android.googlesource.com/platform/frameworks/base/+/master/core/java/com/android/internal/content/FileSystemProvider.java)
+
+See the [write protocol](protocol/PROTOCOL.md#writable-storage-operations) and
+[writable mount test](tests/README.md#writable-mount-smoke-test).
 
 ## Phase 07 — USB performance
 
@@ -215,7 +239,7 @@ tests/simulator-e2e.sh emulator-5554
 | Concurrency model | 03 |
 | Android storage and authorization model | 04 |
 | FUSE library | 05 — fuser |
-| Write durability | 06 |
+| Write durability | 06 — descriptor fsync for file data and metadata |
 | Optimal USB transfer sizes | 07 |
 | Cache consistency | 08 |
 | Automatic mount policy | 09 |

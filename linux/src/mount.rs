@@ -1,15 +1,16 @@
 use crate::filesystem::{Client, Metadata};
 use fuser::{
-    Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo,
-    InitFlags, KernelConfig, LockOwner, MountOption, OpenFlags, ReplyAttr, ReplyData,
-    ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, Request,
+    BsdFileFlags, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
+    Generation, INodeNo, InitFlags, KernelConfig, LockOwner, MountOption, OpenFlags, RenameFlags,
+    ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry,
+    ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow, WriteFlags,
 };
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TTL: Duration = Duration::ZERO;
 const GENERATION: Generation = Generation(1);
@@ -20,7 +21,11 @@ pub fn mount(client: Client, path: &Path) -> io::Result<()> {
     config.mount_options = vec![
         MountOption::FSName("plugfs".into()),
         MountOption::Subtype("plugfs".into()),
-        MountOption::RO,
+        if client.writable() {
+            MountOption::RW
+        } else {
+            MountOption::RO
+        },
         MountOption::NoDev,
         MountOption::NoSuid,
         MountOption::NoExec,
@@ -36,14 +41,26 @@ pub fn mount(client: Client, path: &Path) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut prompted = false;
     loop {
-        match fs.metadata(1) {
+        let root = fs.metadata(1).and_then(|root| {
+            if fs.client.writable() {
+                fs.empty(0x3b, Vec::new())?;
+            }
+            Ok(root)
+        });
+        match root {
             Ok(root) if root.directory => break,
             Ok(_) => return Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
             Err(libc::EACCES) if Instant::now() < deadline => {
                 if !prompted {
-                    eprintln!(
-                        "Open PlugFS on Android and approve read access for this connection."
-                    );
+                    if fs.client.writable() {
+                        eprintln!(
+                            "Open PlugFS on Android and approve folder write access or share the PlugFS workspace."
+                        );
+                    } else {
+                        eprintln!(
+                            "Open PlugFS on Android and approve read access for this connection."
+                        );
+                    }
                     prompted = true;
                 }
                 std::thread::sleep(Duration::from_secs(1));
@@ -133,7 +150,8 @@ impl AndroidFs {
             } else {
                 FileType::RegularFile
             },
-            perm: if entry.directory { 0o500 } else { 0o400 },
+            perm: (if entry.directory { 0o500 } else { 0o400 })
+                | if self.client.writable() { 0o200 } else { 0 },
             nlink: if entry.directory { 2 } else { 1 },
             uid: self.uid,
             gid: self.gid,
@@ -145,11 +163,7 @@ impl AndroidFs {
 
     fn open_handle(&self, opcode: u8, id: u64) -> Result<FileHandle, i32> {
         let bytes = self.client.call(opcode, id.to_be_bytes().to_vec())?;
-        let handle = u64::from_be_bytes(bytes.try_into().map_err(|_| libc::EPROTO)?);
-        if handle == 0 {
-            return Err(libc::EPROTO);
-        }
-        Ok(FileHandle(handle))
+        decode_handle(&bytes)
     }
 
     fn empty(&self, opcode: u8, bytes: Vec<u8>) -> Result<(), i32> {
@@ -157,6 +171,80 @@ impl AndroidFs {
             return Err(libc::EPROTO);
         }
         Ok(())
+    }
+
+    fn mutation(&self, opcode: u8, body: Vec<u8>) -> Result<Vec<u8>, i32> {
+        if !self.client.writable() {
+            return Err(libc::EROFS);
+        }
+        self.client.call(opcode, body)
+    }
+
+    fn mutate_empty(&self, opcode: u8, body: Vec<u8>) -> Result<(), i32> {
+        if !self.mutation(opcode, body)?.is_empty() {
+            return Err(libc::EPROTO);
+        }
+        Ok(())
+    }
+
+    fn create_entry(
+        &self,
+        parent: INodeNo,
+        name: &OsStr,
+        flags: Option<i32>,
+    ) -> Result<(Metadata, Option<FileHandle>), i32> {
+        let mut body = named(parent, name)?;
+        if let Some(flags) = flags {
+            body.push(u8::from(flags & libc::O_APPEND != 0));
+        }
+        let response = self.mutation(if flags.is_some() { 0x30 } else { 0x36 }, body)?;
+        let mut bytes = response.as_slice();
+        let handle = if flags.is_some() {
+            let (field, rest) = bytes.split_at_checked(8).ok_or(libc::EPROTO)?;
+            bytes = rest;
+            Some(decode_handle(field)?)
+        } else {
+            None
+        };
+        let entry = Metadata::decode(&mut bytes)?;
+        if !bytes.is_empty()
+            || entry.directory != flags.is_none()
+            || Some(entry.name.as_str()) != name.to_str()
+        {
+            return Err(libc::EPROTO);
+        }
+        self.remember_parent(&entry, parent.0);
+        Ok((entry, handle))
+    }
+
+    fn write_bytes(&self, handle: FileHandle, offset: u64, data: &[u8]) -> Result<u32, i32> {
+        let mut written = 0;
+        for chunk in data.chunks(self.client.max_read() - 20) {
+            let result = (|| {
+                let position = offset.checked_add(written as u64).ok_or(libc::EFBIG)?;
+                let mut body = handle.0.to_be_bytes().to_vec();
+                body.extend_from_slice(&position.to_be_bytes());
+                body.extend_from_slice(&(chunk.len() as u32).to_be_bytes());
+                body.extend_from_slice(chunk);
+                let bytes = self.mutation(0x31, body)?;
+                let count = u32::from_be_bytes(bytes.try_into().map_err(|_| libc::EPROTO)?);
+                if count == 0 || count as usize > chunk.len() {
+                    return Err(libc::EIO);
+                }
+                Ok(count)
+            })();
+            match result {
+                Ok(count) => {
+                    written += count;
+                    if (count as usize) < chunk.len() {
+                        break;
+                    }
+                }
+                Err(_) if written > 0 => break,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(written)
     }
 
     fn read_bytes(&self, handle: FileHandle, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
@@ -235,9 +323,38 @@ impl AndroidFs {
     }
 }
 
+fn decode_handle(bytes: &[u8]) -> Result<FileHandle, i32> {
+    let handle = u64::from_be_bytes(bytes.try_into().map_err(|_| libc::EPROTO)?);
+    if handle == 0 {
+        return Err(libc::EPROTO);
+    }
+    Ok(FileHandle(handle))
+}
+
+fn named(parent: INodeNo, name: &OsStr) -> Result<Vec<u8>, i32> {
+    let name = name.to_str().ok_or(libc::EINVAL)?;
+    if name.len() > 255 {
+        return Err(libc::ENAMETOOLONG);
+    }
+    let mut body = parent.0.to_be_bytes().to_vec();
+    body.extend_from_slice(&(name.len() as u32).to_be_bytes());
+    body.extend_from_slice(name.as_bytes());
+    Ok(body)
+}
+
+fn reply_empty(reply: ReplyEmpty, result: Result<(), i32>) {
+    match result {
+        Ok(()) => reply.ok(),
+        Err(error) => reply.error(Errno::from_i32(error)),
+    }
+}
+
 impl Filesystem for AndroidFs {
     fn init(&mut self, _: &Request, config: &mut KernelConfig) -> io::Result<()> {
         let _ = config.add_capabilities(InitFlags::FUSE_DO_READDIRPLUS);
+        if self.client.writable() {
+            let _ = config.add_capabilities(InitFlags::FUSE_ATOMIC_O_TRUNC);
+        }
         let _ = config.add_capabilities(InitFlags::FUSE_DIRECT_IO_ALLOW_MMAP);
         Ok(())
     }
@@ -257,11 +374,19 @@ impl Filesystem for AndroidFs {
     }
 
     fn open(&self, _: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
-        if flags.0 & libc::O_ACCMODE != libc::O_RDONLY {
-            reply.error(Errno::EROFS);
-            return;
-        }
-        match self.open_handle(0x20, ino.0) {
+        let mut body = ino.0.to_be_bytes().to_vec();
+        let write = flags.0 & libc::O_ACCMODE != libc::O_RDONLY || flags.0 & libc::O_TRUNC != 0;
+        let result = if write {
+            body.push(
+                u8::from(flags.0 & libc::O_APPEND != 0)
+                    | (u8::from(flags.0 & libc::O_TRUNC != 0) << 1),
+            );
+            self.mutation(0x23, body)
+                .and_then(|bytes| decode_handle(&bytes))
+        } else {
+            self.open_handle(0x20, ino.0)
+        };
+        match result {
             Ok(handle) => reply.opened(handle, FopenFlags::FOPEN_DIRECT_IO),
             Err(error) => reply.error(Errno::from_i32(error)),
         }
@@ -280,6 +405,167 @@ impl Filesystem for AndroidFs {
     ) {
         match self.read_bytes(handle, offset, size) {
             Ok(bytes) => reply.data(&bytes),
+            Err(error) => reply.error(Errno::from_i32(error)),
+        }
+    }
+
+    fn write(
+        &self,
+        _: &Request,
+        _: INodeNo,
+        handle: FileHandle,
+        offset: u64,
+        data: &[u8],
+        _: WriteFlags,
+        _: OpenFlags,
+        _: Option<LockOwner>,
+        reply: ReplyWrite,
+    ) {
+        match self.write_bytes(handle, offset, data) {
+            Ok(count) => reply.written(count),
+            Err(error) => reply.error(Errno::from_i32(error)),
+        }
+    }
+
+    fn create(
+        &self,
+        _: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        _: u32,
+        _: u32,
+        flags: i32,
+        reply: ReplyCreate,
+    ) {
+        match self.create_entry(parent, name, Some(flags)) {
+            Ok((entry, Some(handle))) => reply.created(
+                &TTL,
+                &self.attr(&entry),
+                GENERATION,
+                handle,
+                FopenFlags::FOPEN_DIRECT_IO,
+            ),
+            Ok(_) => reply.error(Errno::EPROTO),
+            Err(error) => reply.error(Errno::from_i32(error)),
+        }
+    }
+
+    fn mkdir(&self, _: &Request, parent: INodeNo, name: &OsStr, _: u32, _: u32, reply: ReplyEntry) {
+        match self.create_entry(parent, name, None) {
+            Ok((entry, _)) => reply.entry(&TTL, &self.attr(&entry), GENERATION),
+            Err(error) => reply.error(Errno::from_i32(error)),
+        }
+    }
+
+    fn unlink(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        reply_empty(
+            reply,
+            named(parent, name).and_then(|body| self.mutate_empty(0x38, body)),
+        );
+    }
+
+    fn rmdir(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        reply_empty(
+            reply,
+            named(parent, name).and_then(|body| self.mutate_empty(0x37, body)),
+        );
+    }
+
+    fn rename(
+        &self,
+        _: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        destination: INodeNo,
+        new_name: &OsStr,
+        flags: RenameFlags,
+        reply: ReplyEmpty,
+    ) {
+        let result = (|| {
+            if !flags.difference(RenameFlags::RENAME_NOREPLACE).is_empty() {
+                return Err(libc::EOPNOTSUPP);
+            }
+            let mut body = named(parent, name)?;
+            body.extend(named(destination, new_name)?);
+            let source = self.lookup_entry(parent.0, name)?;
+            let opcode = if flags.contains(RenameFlags::RENAME_NOREPLACE) {
+                0x3c
+            } else {
+                0x39
+            };
+            self.mutate_empty(opcode, body)?;
+            self.remember_parent(&source, destination.0);
+            Ok(())
+        })();
+        reply_empty(reply, result);
+    }
+
+    fn flush(&self, _: &Request, _: INodeNo, handle: FileHandle, _: LockOwner, reply: ReplyEmpty) {
+        let result = if self.client.writable() {
+            self.mutate_empty(0x33, handle.0.to_be_bytes().to_vec())
+        } else {
+            Ok(())
+        };
+        reply_empty(reply, result);
+    }
+
+    fn fsync(&self, _: &Request, _: INodeNo, handle: FileHandle, _: bool, reply: ReplyEmpty) {
+        let result = if self.client.writable() {
+            self.mutate_empty(0x34, handle.0.to_be_bytes().to_vec())
+        } else {
+            Ok(())
+        };
+        reply_empty(reply, result);
+    }
+
+    fn setattr(
+        &self,
+        _: &Request,
+        ino: INodeNo,
+        mode: Option<u32>,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        size: Option<u64>,
+        atime: Option<TimeOrNow>,
+        mtime: Option<TimeOrNow>,
+        ctime: Option<SystemTime>,
+        handle: Option<FileHandle>,
+        crtime: Option<SystemTime>,
+        chgtime: Option<SystemTime>,
+        bkuptime: Option<SystemTime>,
+        flags: Option<BsdFileFlags>,
+        reply: ReplyAttr,
+    ) {
+        let result = (|| {
+            if mode.is_some()
+                || uid.is_some()
+                || gid.is_some()
+                || atime.is_some()
+                || mtime.is_some()
+                || ctime.is_some()
+                || crtime.is_some()
+                || chgtime.is_some()
+                || bkuptime.is_some()
+                || flags.is_some()
+            {
+                return Err(libc::EOPNOTSUPP);
+            }
+            let Some(size) = size else {
+                return self.metadata(ino.0);
+            };
+            let mut body = ino.0.to_be_bytes().to_vec();
+            body.extend_from_slice(&size.to_be_bytes());
+            body.extend_from_slice(&handle.map_or(0, |f| f.0).to_be_bytes());
+            let response = self.mutation(0x35, body)?;
+            let mut bytes = response.as_slice();
+            let entry = Metadata::decode(&mut bytes)?;
+            if entry.id != ino.0 || !bytes.is_empty() {
+                return Err(libc::EPROTO);
+            }
+            Ok(entry)
+        })();
+        match result {
+            Ok(entry) => reply.attr(&TTL, &self.attr(&entry)),
             Err(error) => reply.error(Errno::from_i32(error)),
         }
     }
@@ -337,6 +623,13 @@ impl Filesystem for AndroidFs {
             Ok(()) => reply.ok(),
             Err(error) => reply.error(Errno::from_i32(error)),
         }
+    }
+
+    fn fsyncdir(&self, _: &Request, _: INodeNo, handle: FileHandle, _: bool, reply: ReplyEmpty) {
+        reply_empty(
+            reply,
+            self.mutate_empty(0x3d, handle.0.to_be_bytes().to_vec()),
+        );
     }
 
     fn releasedir(
