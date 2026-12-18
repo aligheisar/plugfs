@@ -26,7 +26,7 @@ const AOA_VENDOR: u16 = 0x18d1;
 const AOA_PID: u16 = 0x2d00;
 const TCP_PORT: u16 = 45831;
 const MAX_QUEUED: usize = 16 * 1024;
-const MAX_FRAME: usize = 4096;
+const MAX_FRAME: usize = MAX_QUEUED - 5;
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn request_stop(_: libc::c_int) {
@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(validate_frame_prefix(&[]), None);
         assert_eq!(validate_frame_prefix(&[0, 0, 0]), None);
         assert_eq!(validate_frame_prefix(&[0, 0, 0, 0]), None);
-        assert_eq!(validate_frame_prefix(&[0, 0, 0x10, 1]), None);
+        assert_eq!(validate_frame_prefix(&[0, 0, 0x3f, 0xfc]), None);
         assert_eq!(validate_frame_prefix(&[0, 0, 0, 1]), Some(5));
         assert_eq!(validate_frame_prefix(&[0, 0, 0x10, 0]), Some(4100));
     }

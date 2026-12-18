@@ -56,3 +56,9 @@ For the private workspace, approve **Share PlugFS workspace (read and write)**
 and pass `--workspace` to the same test. This also covers atomic replacement
 with the old file still open, directory fsync, directory rename with an open
 descendant, cross-directory moves, and nonrecursive directory removal.
+
+## USB performance
+
+Run `python3 -u tests/usb-performance.py MOUNT` on an approved writable
+PlugFS workspace. See the [benchmark procedure and hardware results](../docs/usb-performance.md)
+for comparing negotiated payload sizes and collecting device measurements.

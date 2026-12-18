@@ -98,10 +98,16 @@ impl Client {
 pub fn with_client<T>(
     mut transport: BulkTransport<'_>,
     write: bool,
+    max_frame: u32,
     run: impl FnOnce(Client) -> io::Result<T>,
 ) -> io::Result<T> {
     let required = CAP_READ_ONLY | if write { CAP_WRITE } else { 0 };
-    let limits = session::negotiate_v2_with(&mut transport, required)?;
+    let limits = session::negotiate_v2_with(&mut transport, required, max_frame)?;
+    tracing::info!(
+        frame = limits.max_frame,
+        outstanding = limits.max_outstanding,
+        "Negotiated v2 limits"
+    );
     if limits.capabilities & required != required
         || limits.max_frame < if write { 554 } else { 512 }
     {

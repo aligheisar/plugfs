@@ -3,6 +3,7 @@
 use std::io;
 
 pub const MAX_FRAME: usize = 4096;
+pub const MAX_V2_FRAME: usize = 16 * 1024 - 5;
 pub const V2_HEADER_LEN: usize = 20;
 pub const V2_MAJOR: u8 = 2;
 pub const V2_MINOR: u8 = 0;
@@ -52,7 +53,7 @@ pub fn encode_v2(message: &V2Message) -> io::Result<Vec<u8>> {
     let total = V2_HEADER_LEN
         .checked_add(message.body.len())
         .ok_or_else(|| invalid_v2("v2 length overflow"))?;
-    if total > MAX_FRAME {
+    if total > MAX_V2_FRAME {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "v2 message exceeds frame limit",
@@ -88,7 +89,7 @@ pub fn decode_v2(bytes: &[u8]) -> io::Result<V2Message> {
         return Err(invalid_v2("zero request id is reserved for events"));
     }
     let body_len = u32::from_be_bytes(bytes[16..20].try_into().unwrap()) as usize;
-    if body_len > MAX_FRAME - V2_HEADER_LEN || bytes.len() != V2_HEADER_LEN + body_len {
+    if body_len > MAX_V2_FRAME - V2_HEADER_LEN || bytes.len() != V2_HEADER_LEN + body_len {
         return Err(invalid_v2("inconsistent v2 message length"));
     }
     Ok(V2Message {
@@ -190,6 +191,7 @@ pub fn decode_cancel_result(body: &[u8]) -> io::Result<u8> {
     Ok(body[0])
 }
 
+#[cfg(test)]
 pub fn encode_frame(payload: &[u8]) -> io::Result<Vec<u8>> {
     if payload.is_empty() || payload.len() > MAX_FRAME {
         return Err(io::Error::new(
@@ -212,6 +214,7 @@ pub fn put_header(name: &[u8], size: u64) -> Vec<u8> {
     frame
 }
 
+#[cfg(test)]
 pub fn decode_frame(frame: &[u8]) -> io::Result<Vec<u8>> {
     if frame.len() < 4 {
         return Err(io::Error::new(

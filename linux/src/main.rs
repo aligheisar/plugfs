@@ -35,6 +35,9 @@ enum Command {
     /// Mount authorized Android storage in the foreground
     Mount {
         path: PathBuf,
+        /// Maximum v2 payload to offer, in bytes
+        #[arg(long, default_value_t = protocol::MAX_V2_FRAME as u32, value_parser = clap::value_parser!(u32).range(554..=protocol::MAX_V2_FRAME as i64))]
+        max_frame: u32,
         /// Request writable access for this mount
         #[arg(long)]
         write: bool,
@@ -86,7 +89,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             path,
             device,
             write,
-        }) => mount_storage(&path, device.as_deref(), write)?,
+            max_frame,
+        }) => mount_storage(&path, device.as_deref(), write, max_frame)?,
         Some(Command::Unmount { path }) => {
             let status = std::process::Command::new("fusermount3")
                 .arg("-u")
@@ -326,7 +330,7 @@ impl HasTopology for (Device<GlobalContext>, DeviceHandle<GlobalContext>) {
     }
 }
 
-fn claim_bulk(handle: &DeviceHandle<GlobalContext>) -> Result<(u8, u8, u8), Box<dyn Error>> {
+fn claim_bulk(handle: &DeviceHandle<GlobalContext>) -> Result<(u8, u8, u8, usize), Box<dyn Error>> {
     let config = handle.device().active_config_descriptor()?;
     for interface in config.interfaces() {
         for descriptor in interface.descriptors() {
@@ -337,11 +341,12 @@ fn claim_bulk(handle: &DeviceHandle<GlobalContext>) -> Result<(u8, u8, u8), Box<
                     if endpoint.direction() == rusb::Direction::In {
                         input = Some(endpoint.address());
                     } else {
-                        output = Some(endpoint.address());
+                        output =
+                            Some((endpoint.address(), usize::from(endpoint.max_packet_size())));
                     }
                 }
             }
-            if let (Some(input), Some(output)) = (input, output) {
+            if let (Some(input), Some((output, packet_size @ 1..))) = (input, output) {
                 handle.claim_interface(descriptor.interface_number())?;
                 info!(
                     interface = descriptor.interface_number(),
@@ -349,23 +354,30 @@ fn claim_bulk(handle: &DeviceHandle<GlobalContext>) -> Result<(u8, u8, u8), Box<
                     output_endpoint = format_args!("0x{output:02x}"),
                     "Claimed AOA bulk interface"
                 );
-                return Ok((descriptor.interface_number(), input, output));
+                return Ok((descriptor.interface_number(), input, output, packet_size));
             }
         }
     }
     Err("AOA accessory has no bulk endpoint pair".into())
 }
 
-fn mount_storage(path: &Path, selector: Option<&str>, write: bool) -> Result<(), Box<dyn Error>> {
+fn mount_storage(
+    path: &Path,
+    selector: Option<&str>,
+    write: bool,
+    max_frame: u32,
+) -> Result<(), Box<dyn Error>> {
     let path = path.canonicalize()?;
     if !path.is_dir() {
         return Err("mount point must be a directory".into());
     }
-    let (_, handle) = negotiate_version(selector, "2")?;
-    let (interface, input, output) = claim_bulk(&handle)?;
+    let (device, handle) = negotiate_version(selector, "2")?;
+    let (interface, input, output, packet_size) = claim_bulk(&handle)?;
+    info!(speed = ?device.speed(), "Negotiated USB link");
     let result = filesystem::with_client(
-        BulkTransport::new(&handle, input, output),
+        BulkTransport::new(&handle, input, output, packet_size),
         write,
+        max_frame,
         |client| mount::mount(client, &path),
     );
     let release = handle.release_interface(interface);
@@ -375,9 +387,10 @@ fn mount_storage(path: &Path, selector: Option<&str>, write: bool) -> Result<(),
 }
 
 fn v2_check(selector: &str) -> Result<(), Box<dyn Error>> {
-    let (_, handle) = negotiate_version(Some(selector), "2")?;
-    let (interface, input, output) = claim_bulk(&handle)?;
-    let result = check_v2_session(&mut BulkTransport::new(&handle, input, output));
+    let (device, handle) = negotiate_version(Some(selector), "2")?;
+    let (interface, input, output, packet_size) = claim_bulk(&handle)?;
+    info!(speed = ?device.speed(), "Negotiated USB link");
+    let result = check_v2_session(&mut BulkTransport::new(&handle, input, output, packet_size));
     let release = handle.release_interface(interface);
     result?;
     release?;
@@ -390,6 +403,11 @@ fn check_v2_session(transport: &mut BulkTransport<'_>) -> std::io::Result<()> {
     use std::{collections::BTreeSet, io};
 
     let limits = session::negotiate_v2(transport)?;
+    info!(
+        frame = limits.max_frame,
+        outstanding = limits.max_outstanding,
+        "Negotiated v2 limits"
+    );
     let end = 2 + u64::from(limits.max_outstanding);
     let mut pending = (2..end).collect::<BTreeSet<_>>();
     // Put the metadata probe first and give bulk probes the remaining slots.
@@ -401,7 +419,14 @@ fn check_v2_session(transport: &mut BulkTransport<'_>) -> std::io::Result<()> {
                 kind: 0,
                 opcode: if id == 2 { 0x11 } else { 0x21 },
                 request_id: id,
-                body: vec![],
+                body: vec![
+                    0;
+                    if id == 2 {
+                        limits.max_frame as usize - protocol::V2_HEADER_LEN
+                    } else {
+                        0
+                    }
+                ],
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -453,9 +478,9 @@ fn check_v2_session(transport: &mut BulkTransport<'_>) -> std::io::Result<()> {
 
 fn echo(selector: Option<&str>) -> Result<(), Box<dyn Error>> {
     let (_, handle) = negotiate(selector)?;
-    let (interface, input, output) = claim_bulk(&handle)
+    let (interface, input, output, packet_size) = claim_bulk(&handle)
         .map_err(|error| format!("opening AOA bulk interface failed: {error}"))?;
-    let response = exchange_echo(&handle, input, output)?;
+    let response = exchange_echo(&handle, input, output, packet_size)?;
     println!("Echo successful: {}", String::from_utf8_lossy(&response));
     handle.release_interface(interface)?;
     Ok(())
@@ -478,8 +503,8 @@ fn put_file(path: &Path, selector: Option<&str>) -> Result<(), Box<dyn Error>> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     let (_, handle) = negotiate(selector)?;
-    let (interface, input, output) = claim_bulk(&handle)?;
-    let mut transport = BulkTransport::new(&handle, input, output);
+    let (interface, input, output, packet_size) = claim_bulk(&handle)?;
+    let mut transport = BulkTransport::new(&handle, input, output, packet_size);
     start_upload(&mut transport, name_bytes, size)?;
     send_upload(&mut transport, &mut file, size)?;
     finish_upload(&mut transport, size)?;
@@ -502,8 +527,8 @@ fn bench(
         return Err("Iterations must be greater than zero".into());
     }
     let (_, handle) = negotiate(selector)?;
-    let (interface, input, output) = claim_bulk(&handle)?;
-    let mut transport = BulkTransport::new(&handle, input, output);
+    let (interface, input, output, packet_size) = claim_bulk(&handle)?;
+    let mut transport = BulkTransport::new(&handle, input, output, packet_size);
     let mut samples = Vec::with_capacity(iterations);
     for _ in 0..iterations {
         let started = std::time::Instant::now();
@@ -541,8 +566,9 @@ fn exchange_echo(
     handle: &DeviceHandle<GlobalContext>,
     input: u8,
     output: u8,
+    packet_size: usize,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
-    let mut transport = BulkTransport::new(handle, input, output);
+    let mut transport = BulkTransport::new(handle, input, output, packet_size);
     Ok(verify_echo(&mut transport)?)
 }
 
