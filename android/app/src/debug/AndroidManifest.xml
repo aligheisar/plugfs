@@ -3,13 +3,10 @@
     <application>
         <activity android:name=".MainActivity" android:exported="true" android:theme="@android:style/Theme.Material.Light.NoActionBar" tools:replace="android:theme">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="plugfs-debug" android:host="v1" />
                 <data android:scheme="plugfs-debug" android:host="v2" />
             </intent-filter>
         </activity>

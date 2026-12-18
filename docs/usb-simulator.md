@@ -72,7 +72,7 @@ PlugFS CLI and default tests do not enable this dependency. Use
 `just build-simulator` and `just test-simulator` for the opt-in simulator.
 
 For the Android emulator bridge, configure emulator reverse forwarding and open
-PlugFS from the emulator Device panel. The debug launcher sends the broadcast
+`plugfs-debug://v1` in PlugFS from the emulator Device panel. The debug deep link sends the broadcast
 while the app is foregrounded, then the debug-only receiver starts the service:
 
 ```sh
@@ -108,9 +108,8 @@ The socket and PID file are removed when the simulator exits. `--cycles COUNT`
 remains supported. Structured lifecycle messages go to a per-instance JSON log;
 vusb provides transfer details via its control protocol and status JSON.
 
-The debug APK has a launcher entry that starts the debug receiver while the app
-is foregrounded, which satisfies Android 12's foreground-service start rules.
-The release manifest has no launcher entry or debug receiver.
+The debug APK has simulator deep links that start the debug receiver while the app
+is foregrounded. Both APKs have the PlugFS storage settings launcher.
 
 `tests/simulator-e2e.sh emulator-5554` is an explicit root-assisted integration
 script. It rejects every serial not in the `emulator-N` form, checks that adb
@@ -173,8 +172,7 @@ The bridge does not represent a physical Android USB attach/detach.
 
 The debug transport and `INTERNET` permission are merged from `src/debug`;
 the release merged manifest contains neither. `DebugTcpReceiver` is a debug-only
-broadcast entry point for the existing headless service. A debug-only launcher
-path keeps the app foreground while sending that broadcast, so Android 12 allows
+broadcast entry point for the existing headless service. A debug-only deep link keeps the app foreground while sending that broadcast, so Android 12 allows
 the receiver to start the service.
 
 ## Guarded integration run (2026-12-17)
