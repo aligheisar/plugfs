@@ -31,6 +31,7 @@ class PlugFSService : Service() {
     @Volatile private var descriptor: ParcelFileDescriptor? = null
     @Volatile private var debugSocket: java.net.Socket? = null
     private val handler = Handler(Looper.getMainLooper())
+    private var storageConnection: StorageAccess.Connection? = null
     private var activeAccessory: UsbAccessory? = null
     private val detached = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -63,6 +64,8 @@ class PlugFSService : Service() {
         Log.i(TAG, "Accessory opened; starting PlugFS protocol loop")
         updateNotification("USB accessory connected")
         running = true
+        val connection = if (accessory.version == "2") StorageAccess.begin() else null
+        storageConnection = connection
         worker = thread(name = "plugfs-accessory") {
             try {
                 processStream(FileInputStream(opened.fileDescriptor), FileOutputStream(opened.fileDescriptor), protocolVersion(accessory))
@@ -70,6 +73,7 @@ class PlugFSService : Service() {
                 Log.i(TAG, "Accessory stream closed", error)
             } finally {
                 runCatching { opened.close() }
+                connection?.let { StorageAccess.end(it)?.close() }
                 handler.post { if (descriptor === opened) { descriptor = null; activeAccessory = null; stopSelf() } }
             }
         }
@@ -78,6 +82,7 @@ class PlugFSService : Service() {
 
     override fun onDestroy() {
         running = false
+        endStorageAccess()
         worker?.interrupt()
         runCatching { debugSocket?.close() }
         runCatching { descriptor?.close() }
@@ -152,7 +157,13 @@ class PlugFSService : Service() {
         }
     }
 
-    private fun disconnect() { running = false; worker?.interrupt(); runCatching { descriptor?.close() }; runCatching { debugSocket?.close() }; stopSelf() }
+    private fun endStorageAccess() {
+        val session = storageConnection?.let(StorageAccess::end)
+        storageConnection = null
+        if (session != null) thread(name = "plugfs-storage-close") { session.close() }
+    }
+
+    private fun disconnect() { running = false; endStorageAccess(); worker?.interrupt(); runCatching { descriptor?.close() }; runCatching { debugSocket?.close() }; stopSelf() }
 
     private fun stopIfIdle(startId: Int) {
         if (worker?.isAlive != true) stopSelf(startId)
@@ -173,7 +184,9 @@ class PlugFSService : Service() {
 
     private fun notification(text: String, progress: Int? = null): Notification {
         val stop = PendingIntent.getService(this, 0, Intent(this, PlugFSService::class.java).setAction(ACTION_DISCONNECT), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val settings = PendingIntent.getActivity(this, 0, Intent(this, StorageActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
+        .setContentIntent(settings)
         .setContentTitle("PlugFS")
         .setContentText(text)
         .setSmallIcon(android.R.drawable.ic_dialog_info)

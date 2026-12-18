@@ -81,14 +81,16 @@ The simulator retains its 4096-byte payload cap and separate 16 KiB byte queue p
 
 ## Phase 04 — Android filesystem backend
 
-- [ ] Evaluate SAF, MediaStore and all-files access, including distribution restrictions.
-- [ ] Select initial backend and user-authorized roots; document unsupported locations.
-- [ ] Determine seekability, random-write and metadata capabilities.
-- [ ] Implement storage abstraction, secure path resolution, metadata and enumeration.
-- [ ] Implement session-scoped object IDs and handle management.
-- [ ] Prevent traversal and unauthorized access; handle permission revocation.
-- [ ] Define host authorization before exposing storage; clean up handles on disconnect.
-- [ ] Preserve headless production service and provide necessary authorization/revocation UI.
+- [x] Evaluate SAF, MediaStore and all-files access, including distribution restrictions.
+- [x] Select initial backend and user-authorized roots; document unsupported locations.
+- [x] Determine seekability, random-write and metadata capabilities.
+- [x] Implement storage abstraction, secure path resolution, metadata and enumeration.
+- [x] Implement session-scoped object IDs and handle management.
+- [x] Prevent traversal and unauthorized access; handle permission revocation.
+- [x] Define host authorization before exposing storage; clean up handles on disconnect.
+- [x] Preserve headless production service and provide necessary authorization/revocation UI.
+
+See the [Android storage decision and device smoke test](docs/android-storage.md). The SAF smoke test passed on the Android 12 emulator and the Motorola moto g84 5G.
 
 **Acceptance:** Authorized storage is exposed through a secure, transport-independent backend.
 

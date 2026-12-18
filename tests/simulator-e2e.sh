@@ -100,7 +100,7 @@ adb -s "$SERIAL" shell log -p i -t PlugFS "$LOG_MARKER"
 if [[ "$PROTOCOL" == 2 ]]; then
     echo "Open plugfs-debug://v2 in PlugFS on the emulator; waiting for its debug receiver to connect."
 else
-    echo "Open PlugFS in the emulator Device panel now; waiting for its debug receiver to connect."
+    echo "Open plugfs-debug://v1 in PlugFS on the emulator; waiting for its debug receiver to connect."
 fi
 for _ in {1..600}; do
     if adb -s "$SERIAL" logcat -d -s PlugFS | sed -n "/$LOG_MARKER/,$ p" | grep -q 'Debug simulator TCP connected'; then break; fi
