@@ -73,7 +73,11 @@ A second MTP workload on the same connection transferred 32 files of 64 KiB
 each. Individual GIO copies took 13.038 s to upload the set and 0.558 s to
 download it, with a byte-for-byte comparison of every file. Listing the
 directory took 0.079 s. These timings include a GIO invocation for each
-copy. Additional physical devices and cables still need comparison.
+copy. A repeat with the Moto g84 5G in MTP mode at a reported 480 Mbit/s
+link speed measured 17.33 MiB/s upload and 35.26 MiB/s download for the
+16 MiB file. The 32-file batch took 13.196 s to upload, 0.621 s to download
+and 0.054 s to list. Both workloads passed byte-for-byte verification.
+Additional physical devices and cables still need comparison.
 
 During the final 16,379-byte run, the Linux mount process used about 0.83 s
 of CPU and its RSS moved from 8.7 to 9.2 MiB. Android process CPU time rose
