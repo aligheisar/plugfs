@@ -181,4 +181,4 @@ The AOA identity version string and initial PlugFS protocol version are `1`. Fut
 
 ## Pending Phase 02 work
 
-Remaining work includes capability assignments and bodies for filesystem operations and a decision on v1 retirement. Shared vectors and malformed-message tests cover the defined v2 envelope and control messages. The current responder executes requests sequentially and advertises one ordinary request slot; concurrent execution is Phase 03 work.
+Remaining work includes capability assignments and bodies for filesystem operations and a decision on v1 retirement. Shared vectors and malformed-message tests cover the defined v2 envelope and control messages. The responder processes up to four ordinary requests concurrently and serializes frames through a bounded writer queue. With a negotiated window of at least two, READ and WRITE together can occupy at most the window minus one, leaving a slot for metadata. A one-slot peer remains supported. The current dispatcher exposes no filesystem operations.

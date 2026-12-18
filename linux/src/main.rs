@@ -329,12 +329,78 @@ fn claim_bulk(handle: &DeviceHandle<GlobalContext>) -> Result<(u8, u8, u8), Box<
 fn v2_check(selector: &str) -> Result<(), Box<dyn Error>> {
     let (_, handle) = negotiate_version(Some(selector), "2")?;
     let (interface, input, output) = claim_bulk(&handle)?;
-    let result = session::verify_v2(&mut BulkTransport::new(&handle, input, output));
+    let result = check_v2_session(&mut BulkTransport::new(&handle, input, output));
     let release = handle.release_interface(interface);
     result?;
     release?;
-    println!("V2 HELLO and GOODBYE successful");
+    println!("V2 HELLO, pipelined requests, CANCEL and GOODBYE successful");
     Ok(())
+}
+
+fn check_v2_session(transport: &mut BulkTransport<'_>) -> std::io::Result<()> {
+    use protocol::{V2Message, decode_v2, encode_v2};
+    use std::{collections::BTreeSet, io};
+
+    let limits = session::negotiate_v2(transport)?;
+    let end = 2 + u64::from(limits.max_outstanding);
+    let mut pending = (2..end).collect::<BTreeSet<_>>();
+    // Put the metadata probe first and give bulk probes the remaining slots.
+    let requests = pending
+        .iter()
+        .map(|&id| {
+            encode_v2(&V2Message {
+                minor: 0,
+                kind: 0,
+                opcode: if id == 2 { 0x11 } else { 0x21 },
+                request_id: id,
+                body: vec![],
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+
+    transport.exchange_batch(&requests, |payload| {
+        let response = decode_v2(&payload)?;
+        if payload.len() > limits.max_frame as usize
+            || response.kind != 1
+            || response.opcode != 3
+            || !pending.remove(&response.request_id)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid pipelined response",
+            ));
+        }
+        let error = protocol::ProtocolError::decode_body(&response.body)?;
+        if error.code != 7 {
+            return Err(io::Error::other(format!(
+                "unexpected request error: {}",
+                error.code
+            )));
+        }
+        Ok(())
+    })?;
+    // A completed target must report "already complete or unknown".
+    transport.send_frame(&encode_v2(&V2Message {
+        minor: 0,
+        kind: 0,
+        opcode: 4,
+        request_id: end,
+        body: 2u64.to_be_bytes().to_vec(),
+    })?)?;
+    let payload = transport.receive_frame()?;
+    let reply = decode_v2(&payload)?;
+    if payload.len() > limits.max_frame as usize
+        || reply.kind != 1
+        || reply.opcode != 4
+        || reply.request_id != end
+        || reply.body != [1]
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid CANCEL response",
+        ));
+    }
+    session::goodbye_v2(transport, end + 1)
 }
 
 fn echo(selector: Option<&str>) -> Result<(), Box<dyn Error>> {

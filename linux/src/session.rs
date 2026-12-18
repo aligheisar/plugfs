@@ -69,13 +69,13 @@ pub fn upload_chunk_size(remaining: u64) -> usize {
 }
 
 /// Verify the negotiated control messages, failing closed on a v1 echo or invalid response.
-pub fn verify_v2<T: SessionTransport>(transport: &mut T) -> io::Result<()> {
+pub fn negotiate_v2<T: SessionTransport>(transport: &mut T) -> io::Result<crate::protocol::Hello> {
     use crate::protocol::{Hello, V2Message, decode_v2, encode_v2};
     let offer = Hello {
         min_minor: 0,
         max_minor: 0,
         max_frame: 4096,
-        max_outstanding: 1,
+        max_outstanding: 4,
         capabilities: 0,
     };
     let hello = V2Message {
@@ -97,7 +97,7 @@ pub fn verify_v2<T: SessionTransport>(transport: &mut T) -> io::Result<()> {
     if selected.min_minor != 0
         || selected.max_minor != 0
         || !(64..=4096).contains(&selected.max_frame)
-        || selected.max_outstanding != 1
+        || !(1..=offer.max_outstanding).contains(&selected.max_outstanding)
         || selected.capabilities != 0
     {
         return Err(io::Error::new(
@@ -105,18 +105,23 @@ pub fn verify_v2<T: SessionTransport>(transport: &mut T) -> io::Result<()> {
             "invalid HELLO selection",
         ));
     }
+    Ok(selected)
+}
+
+pub fn goodbye_v2<T: SessionTransport>(transport: &mut T, id: u64) -> io::Result<()> {
+    use crate::protocol::{V2Message, decode_v2, encode_v2};
     let goodbye = V2Message {
         minor: 0,
         kind: 0,
         opcode: 2,
-        request_id: 2,
+        request_id: id,
         body: vec![],
     };
     transport.send_frame(&encode_v2(&goodbye)?)?;
     let response = decode_v2(&transport.receive_frame()?)?;
     if response.kind != 1
         || response.opcode != 2
-        || response.request_id != 2
+        || response.request_id != id
         || !response.body.is_empty()
     {
         return Err(io::Error::new(
@@ -130,6 +135,11 @@ pub fn verify_v2<T: SessionTransport>(transport: &mut T) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn verify_v2<T: SessionTransport>(transport: &mut T) -> io::Result<()> {
+        negotiate_v2(transport)?;
+        goodbye_v2(transport, 2)
+    }
 
     struct MemoryTransport {
         incoming: Vec<u8>,
@@ -188,6 +198,23 @@ mod tests {
             ]),
         };
         verify_v2(&mut peer).unwrap();
+        let mut four_slot_hello = hello.clone();
+        four_slot_hello.max_outstanding = 4;
+        let mut peer = Peer {
+            replies: VecDeque::from([
+                response(1, 1, four_slot_hello.encode_body().unwrap()),
+                response(2, 2, vec![]),
+            ]),
+        };
+        verify_v2(&mut peer).unwrap();
+        four_slot_hello.max_outstanding = 5;
+        let mut peer = Peer {
+            replies: VecDeque::from([response(1, 1, four_slot_hello.encode_body().unwrap())]),
+        };
+        assert_eq!(
+            verify_v2(&mut peer).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
         let echoed_request = encode_v2(&V2Message {
             minor: 0,
             kind: 0,
