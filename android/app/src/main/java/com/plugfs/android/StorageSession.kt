@@ -17,6 +17,15 @@ internal data class StorageEntry(
 
 internal interface StorageTree {
     val root: String
+    val nativeNamespace: Boolean get() = false
+    fun syncDirectory(key: String): Unit = throw StorageFailure(7, "Directory sync unsupported")
+    fun removeDirectory(key: String): Unit = throw StorageFailure(7, "Provider deletion of directories is recursive")
+    fun move(key: String, parent: String, name: String): StorageEntry = throw StorageFailure(7, "Move unsupported")
+    fun checkWriteGrant(): Unit = throw StorageFailure(7, "Read-only backend")
+    fun openWrite(key: String): WritableFile = throw StorageFailure(7, "Read-only backend")
+    fun create(parent: String, name: String, directory: Boolean): StorageEntry = throw StorageFailure(7, "Read-only backend")
+    fun delete(key: String): Unit = throw StorageFailure(7, "Read-only backend")
+    fun rename(key: String, name: String): StorageEntry = throw StorageFailure(7, "Read-only backend")
     fun checkGrant()
     fun stat(key: String): StorageEntry
     fun children(key: String): Sequence<StorageEntry>
@@ -24,11 +33,19 @@ internal interface StorageTree {
     fun openRandom(key: String): FileInputStream = throw StorageFailure(7, "File is not seekable")
 }
 
+internal interface WritableFile : Closeable {
+    fun read(offset: Long, count: Int): ByteArray
+    fun write(offset: Long, data: ByteArray, append: Boolean): Int
+    fun truncate(size: Long)
+    fun sync()
+}
+
 internal class StorageFailure(val code: Long, message: String) : IOException(message)
 
 /** IDs are valid only in the issuing session. Provider keys never cross the backend boundary. */
 internal class StorageSession(
     private val tree: StorageTree,
+    private val writable: Boolean = false,
     private val authorized: () -> Boolean,
 ) : Closeable {
     data class Metadata(
@@ -41,12 +58,13 @@ internal class StorageSession(
 
     private val objects = mutableMapOf(1L to tree.root)
     private val ids = mutableMapOf(tree.root to 1L)
-    private data class Handle(val key: String, val stream: InputStream)
+    private data class Handle(var key: String, val stream: Closeable, val append: Boolean = false)
 
     private val handles = mutableMapOf<Long, Handle>()
-    private data class Directory(val key: String, val snapshot: List<Metadata>)
+    private data class Directory(var key: String, val snapshot: List<Metadata>)
 
     private val directories = mutableMapOf<Long, Directory>()
+    private var nextObject = 2L
     private var nextHandle = 1L
     @Volatile private var closed = false
 
@@ -87,7 +105,7 @@ internal class StorageSession(
         val opened = handles[handle] ?: throw FileNotFoundException()
         tree.stat(opened.key)
         val buffer = ByteArray(maxBytes)
-        buffer.copyOf(opened.stream.read(buffer).coerceAtLeast(0))
+        buffer.copyOf((opened.stream as InputStream).read(buffer).coerceAtLeast(0))
     }
 
     fun readAt(handle: Long, offset: Long, count: Int): ByteArray = access {
@@ -95,7 +113,8 @@ internal class StorageSession(
         val opened = synchronized(this) {
             handles[handle] ?: throw StorageFailure(9, "Invalid file handle")
         }
-        tree.stat(opened.key)
+        if (!tree.nativeNamespace) tree.stat(opened.key)
+        (opened.stream as? WritableFile)?.let { return@access it.read(offset, count) }
         val stream = opened.stream as? FileInputStream ?: throw StorageFailure(7, "File is not seekable")
         val buffer = ByteBuffer.allocate(count)
         while (buffer.hasRemaining()) {
@@ -107,10 +126,175 @@ internal class StorageSession(
     }
 
     @Synchronized
+    fun checkWritable() = access { requireWrite() }
+
+    @Synchronized
+    fun openWrite(id: Long, append: Boolean, truncate: Boolean): Long = access {
+        requireWrite()
+        checkHandleLimit()
+        val key = key(id)
+        if (tree.stat(key).directory) throw StorageFailure(5, "Expected a file")
+        val file = tree.openWrite(key)
+        try {
+            if (truncate) file.truncate(0)
+            nextHandle++.also { handles[it] = Handle(key, file, append) }
+        } catch (error: Exception) {
+            runCatching { file.close() }
+            throw error
+        }
+    }
+
+    @Synchronized
+    fun create(parent: Long, name: String, directory: Boolean, append: Boolean): Pair<Metadata, Long?> = access {
+        requireWrite()
+        requireAbsent(parent, name)
+        if (objects.size >= MAX_OBJECTS) throw StorageFailure(11, "Object limit reached")
+        if (!directory) checkHandleLimit()
+        val entry = tree.create(key(parent), name, directory)
+        val handle = if (directory) null else try {
+            nextHandle++.also { handles[it] = Handle(entry.key, tree.openWrite(entry.key), append) }
+        } catch (error: Exception) {
+            runCatching { tree.delete(entry.key) }
+            throw error
+        }
+        metadata(entry) to handle
+    }
+
+    @Synchronized
+    fun write(handle: Long, offset: Long, bytes: ByteArray): Int = access {
+        requireWrite()
+        require(offset >= 0 && offset <= Long.MAX_VALUE - bytes.size)
+        val opened = fileHandle(handle)
+        writableFile(opened).write(offset, bytes, opened.append)
+    }
+
+    @Synchronized
+    fun resize(id: Long, size: Long, handle: Long = 0): Metadata = access {
+        requireWrite()
+        require(size >= 0)
+        val key = key(id)
+        if (tree.stat(key).directory) throw StorageFailure(5, "Expected a file")
+        if (handle == 0L) {
+            tree.openWrite(key).use { it.truncate(size) }
+        } else {
+            val opened = fileHandle(handle)
+            if (opened.key != key) throw StorageFailure(9, "Handle does not belong to file")
+            writableFile(opened).truncate(size)
+        }
+        metadata(tree.stat(key))
+    }
+
+    @Synchronized
+    fun flush(handle: Long, sync: Boolean) = access {
+        val opened = fileHandle(handle)
+        if (!tree.nativeNamespace) tree.stat(opened.key)
+        if (opened.stream is WritableFile) {
+            requireWrite()
+            if (sync) opened.stream.sync()
+        }
+    }
+
+    @Synchronized
+    fun remove(parent: Long, name: String, directory: Boolean) = access {
+        requireWrite()
+        val entry = lookup(parent, name)
+        if (entry.directory != directory) throw StorageFailure(if (directory) 4 else 5, "Wrong document type")
+        val key = key(entry.id)
+        if (!tree.nativeNamespace || directory) requireClosed(key)
+        if (directory) tree.removeDirectory(key) else tree.delete(key)
+        if (tree.nativeNamespace && !directory) detachHandles(key)
+        objects.remove(entry.id)
+        ids.remove(key)
+        Unit
+    }
+
+    @Synchronized
+    fun rename(parent: Long, name: String, destination: Long, newName: String, noReplace: Boolean = false) = access {
+        requireWrite()
+        require(validName(newName)) { "Invalid basename" }
+        val entry = lookup(parent, name)
+        if (parent == destination && name == newName && !noReplace) return@access
+        val oldKey = key(entry.id)
+        val result = if (tree.nativeNamespace) {
+            val existing = entries(destination).firstOrNull { it.name == newName }
+            if (existing != null && noReplace) throw StorageFailure(6, "Name already exists")
+            if (existing?.directory == true) requireClosed(existing.key)
+            tree.move(oldKey, key(destination), newName).also {
+                if (existing != null) {
+                    ids.remove(existing.key)?.let(objects::remove)
+                    detachHandles(existing.key)
+                }
+                moveKeys(oldKey, it.key)
+            }
+        } else {
+            if (parent != destination) throw StorageFailure(17, "Cross-directory rename unsupported")
+            requireAbsent(destination, newName)
+            if (entry.directory) throw StorageFailure(7, "Directory rename unsupported")
+            requireClosed(oldKey)
+            tree.rename(oldKey, newName).also {
+                ids.remove(it.key)?.let(objects::remove)
+                moveKeys(oldKey, it.key)
+            }
+        }
+        if (result.name != newName) throw StorageFailure(6, "Provider changed requested name")
+    }
+
+    private fun detachHandles(key: String) {
+        // Empty is the workspace root, which can never be an open file.
+        handles.values.filter { it.key == key }.forEach { it.key = tree.root }
+    }
+
+    private fun moveKeys(source: String, destination: String) {
+        fun moved(key: String) =
+            if (key == source || (tree.nativeNamespace && key.startsWith("$source/"))) {
+                destination + key.removePrefix(source)
+            } else {
+                key
+            }
+
+        val affected = ids.keys.filter { moved(it) != it }
+        for (old in affected) {
+            val id = ids.remove(old) ?: continue
+            val new = moved(old)
+            ids[new] = id
+            objects[id] = new
+        }
+        handles.values.forEach { it.key = moved(it.key) }
+        directories.values.forEach { it.key = moved(it.key) }
+    }
+
+    private fun requireAbsent(parent: Long, name: String) {
+        require(validName(name)) { "Invalid basename" }
+        if (entries(parent).any { it.name == name }) throw StorageFailure(6, "Name already exists")
+    }
+
+    private fun requireWrite() {
+        if (!writable) throw StorageFailure(3, "Write access was not approved")
+        // A revoked write grant must not terminate an otherwise readable session.
+        tree.checkWriteGrant()
+    }
+
+    private fun fileHandle(handle: Long): Handle = handles[handle] ?: throw StorageFailure(9, "Invalid file handle")
+
+    private fun writableFile(handle: Handle): WritableFile =
+        handle.stream as? WritableFile ?: throw StorageFailure(9, "Handle is read-only")
+
+    private fun requireClosed(key: String) {
+        if (handles.values.any { it.key == key }) throw StorageFailure(16, "Document is open")
+    }
+
+    @Synchronized
     fun openDirectory(id: Long): Long = access {
         checkHandleLimit()
         val directory = Directory(key(id), list(id))
         nextHandle++.also { directories[it] = directory }
+    }
+
+    @Synchronized
+    fun syncDirectory(handle: Long) = access {
+        requireWrite()
+        val directory = directories[handle] ?: throw StorageFailure(9, "Invalid directory handle")
+        tree.syncDirectory(directory.key)
     }
 
     data class DirectoryPage(val next: Long, val entries: List<ByteArray>)
@@ -177,7 +361,7 @@ internal class StorageSession(
     private fun metadata(entry: StorageEntry): Metadata {
         val id = ids.getOrPut(entry.key) {
             if (objects.size >= MAX_OBJECTS) throw StorageFailure(11, "Object limit reached")
-            (objects.size + 1L).also { objects[it] = entry.key }
+            (nextObject++).also { objects[it] = entry.key }
         }
         return Metadata(id, entry.name, entry.directory, entry.size, entry.modifiedMillis)
     }

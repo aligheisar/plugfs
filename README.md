@@ -1,6 +1,6 @@
 # PlugFS
 
-PlugFS is a lightweight Android and Linux foundation for USB file access over Android Open Accessory (AOA). This repository is a bootstrapping project: it demonstrates accessory detection, negotiation and framed echo only. It does not mount storage or replace MTP yet.
+PlugFS mounts user-authorized Android folders on Linux over USB using Android Open Accessory (AOA) and FUSE.
 
 ## Repository
 
@@ -26,9 +26,9 @@ On Linux, build with `just build-linux` and inspect `plugfs devices` for manufac
 
 ## Limitations
 
-There is no filesystem, FUSE/GVfs integration, directory browsing, overwrite UI, cryptography, release signing or automatic reconnection policy. The initial `put` command only writes a single named file into `Downloads/PlugFS`; it does not implement a general file manager. The Linux probe/echo/put commands may require a retry on hosts that delay AOA re-enumeration. Physical hardware behavior is outside CI.
+The legacy `put` command writes one named file into `Downloads/PlugFS`. Use the FUSE mount for folder access. The Linux probe/echo/put commands may require a retry on hosts that delay AOA re-enumeration. Physical hardware behavior is outside CI.
 
-## Mount Android storage read-only
+## Mount Android storage
 
 Install the Linux FUSE 3 runtime (`fusermount3`) and the PlugFS udev rule.
 Choose a folder in the Android app, then start a foreground mount. Use
@@ -51,6 +51,25 @@ Provider capacity is unavailable. Reopen a directory to refresh its listing.
 File reads use FUSE direct I/O so later reads go through Android access checks.
 Memory mapping requires kernel support for FUSE direct-I/O mappings.
 After a USB disconnect, unmount and reconnect for a fresh session.
+
+Pass `--write` to `plugfs mount` for a writable mount, then choose
+**Allow read and write access for this USB connection** on Android. If the
+button is disabled, choose the folder again to obtain a write grant.
+
+Writable SAF mounts support file creation, copying, offset writes, truncation,
+file sync, directory creation, deletion of closed files, and same-directory
+file renames to unused names. Saving in place works. Editors that replace an
+existing file by renaming a temporary file receive an error and retain the
+original file. Remove directories in Android's Files app. The SAF provider
+exposes recursive directory deletion, so the mount rejects Linux `rmdir`.
+Ownership, permission and timestamp changes are unsupported.
+
+For directory deletion, moves across directories, or editors that save by
+atomically replacing a file, choose **Share PlugFS workspace (read and write)**
+after starting the writable mount. This shares a dedicated folder in PlugFS's
+private app storage. Workspace files persist across connections and are removed
+if PlugFS is uninstalled or its app data is cleared. Copy any files you want to
+keep out of the workspace before clearing app data.
 
 See the [read-only mount verification guide](tests/README.md) for a terminal
 smoke test.

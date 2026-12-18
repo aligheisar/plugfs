@@ -8,7 +8,8 @@ use std::{
     sync::mpsc::{self, Receiver, SyncSender},
 };
 
-pub const CAP_READ_ONLY: u32 = 1;
+const CAP_READ_ONLY: u32 = 1;
+const CAP_WRITE: u32 = 2;
 
 pub struct Metadata {
     pub id: u64,
@@ -85,6 +86,10 @@ impl Client {
         self.limits.max_frame as usize - V2_HEADER_LEN
     }
 
+    pub fn writable(&self) -> bool {
+        self.limits.capabilities & CAP_WRITE != 0
+    }
+
     pub fn window(&self) -> usize {
         self.limits.max_outstanding as usize
     }
@@ -92,12 +97,16 @@ impl Client {
 
 pub fn with_client<T>(
     mut transport: BulkTransport<'_>,
+    write: bool,
     run: impl FnOnce(Client) -> io::Result<T>,
 ) -> io::Result<T> {
-    let limits = session::negotiate_v2_with(&mut transport, CAP_READ_ONLY)?;
-    if limits.capabilities & CAP_READ_ONLY == 0 || limits.max_frame < 512 {
+    let required = CAP_READ_ONLY | if write { CAP_WRITE } else { 0 };
+    let limits = session::negotiate_v2_with(&mut transport, required)?;
+    if limits.capabilities & required != required
+        || limits.max_frame < if write { 554 } else { 512 }
+    {
         return Err(io::Error::other(
-            "Android did not negotiate read-only storage",
+            "Android did not negotiate the requested storage capabilities",
         ));
     }
     let (requests, queue) = mpsc::sync_channel(limits.max_outstanding as usize);
@@ -122,10 +131,10 @@ fn serve(
     let bulk_limit = window.saturating_sub(1).max(1);
     let mut deferred: Option<Request> = None;
     while let Ok(first) = deferred.take().map_or_else(|| queue.recv(), Ok) {
-        let mut bulk = usize::from(first.opcode == 0x21);
+        let mut bulk = usize::from(matches!(first.opcode, 0x21 | 0x31));
         let mut batch = vec![first];
         for request in queue.try_iter().take(window - 1) {
-            if request.opcode == 0x21 {
+            if matches!(request.opcode, 0x21 | 0x31) {
                 if bulk == bulk_limit {
                     deferred = Some(request);
                     break;
@@ -198,6 +207,10 @@ fn errno(code: u32) -> i32 {
         11 => libc::EMFILE,
         12 => libc::EPROTO,
         14 => libc::EINTR,
+        16 => libc::EBUSY,
+        17 => libc::EXDEV,
+        18 => libc::EFBIG,
+        19 => libc::ENOTEMPTY,
         _ => libc::EIO,
     }
 }

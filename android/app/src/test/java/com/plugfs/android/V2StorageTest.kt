@@ -75,8 +75,56 @@ class V2StorageTest {
         }
     }
 
-    private fun V2Storage.call(opcode: Int, body: V2Protocol.BodyWriter.() -> Unit = {}) =
-        execute(V2Protocol.Message(0, V2Protocol.Kind.REQUEST, opcode, 1, V2Protocol.BodyWriter().apply(body).toByteArray()), 512)
+    @Test
+    fun writeReportsShortIoAndNoSpaceWithoutRepeatingTheOperation() {
+        var attempts = 0
+        var writeGrant = true
+        val tree = object : TestTree(listOf(StorageEntry("file", "fixture", false, 0, null))) {
+            override fun checkWriteGrant() {
+                if (!writeGrant) throw StorageFailure(3, "Revoked")
+            }
+
+            override fun openWrite(key: String) = object : WritableFile {
+                override fun read(offset: Long, count: Int) = error("Unexpected read")
+
+                override fun write(offset: Long, data: ByteArray, append: Boolean): Int {
+                    assertEquals(1L shl 32, offset)
+                    assertArrayEquals(byteArrayOf(1, 2, 3), data)
+                    if (++attempts == 1) return 2
+                    throw StorageFailure(10, "Disk full")
+                }
+
+                override fun truncate(size: Long) = error("Unexpected truncate")
+                override fun sync() = Unit
+                override fun close() = Unit
+            }
+        }
+        StorageSession(tree, writable = true) { true }.use { session ->
+            val dispatcher = V2Storage { session }
+            val id = session.lookup(1, "fixture").id
+            val handle = V2Protocol.BodyReader(dispatcher.call(0x23, write = true) { u64(id); u8(0) }.body).u64()
+            val write: V2Protocol.BodyWriter.() -> Unit = {
+                u64(handle)
+                u64(1L shl 32)
+                u32(3)
+                raw(byteArrayOf(1, 2, 3))
+            }
+            assertEquals(7L, dispatcher.call(0x31, body = write).errorCode())
+            assertEquals(1L, dispatcher.call(0x31, write = true) { write(); u8(0) }.errorCode())
+            assertEquals(0, attempts)
+            val short = dispatcher.call(0x31, write = true, body = write)
+            assertEquals(0x31, short.opcode)
+            assertEquals(2L, V2Protocol.BodyReader(short.body).u32())
+            assertEquals(10L, dispatcher.call(0x31, write = true, body = write).errorCode())
+            writeGrant = false
+            assertEquals(3L, dispatcher.call(0x31, write = true, body = write).errorCode())
+            assertEquals(2, attempts)
+            assertEquals(0x11, dispatcher.call(0x11) { u64(id) }.opcode)
+        }
+    }
+
+    private fun V2Storage.call(opcode: Int, write: Boolean = false, body: V2Protocol.BodyWriter.() -> Unit = {}) =
+        execute(V2Protocol.Message(0, V2Protocol.Kind.REQUEST, opcode, 1, V2Protocol.BodyWriter().apply(body).toByteArray()), if (write) 554 else 512, write)
 
     private fun V2Protocol.Message.errorCode(): Long {
         assertEquals(3, opcode)

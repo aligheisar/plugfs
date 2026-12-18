@@ -32,9 +32,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Devices,
-    /// Mount authorized Android storage read-only in the foreground
+    /// Mount authorized Android storage in the foreground
     Mount {
         path: PathBuf,
+        /// Request writable access for this mount
+        #[arg(long)]
+        write: bool,
         #[arg(long)]
         device: Option<String>,
     },
@@ -79,7 +82,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
         None => println!("{}", Cli::command().render_help()),
         Some(Command::Devices) => list_devices()?,
-        Some(Command::Mount { path, device }) => mount_storage(&path, device.as_deref())?,
+        Some(Command::Mount {
+            path,
+            device,
+            write,
+        }) => mount_storage(&path, device.as_deref(), write)?,
         Some(Command::Unmount { path }) => {
             let status = std::process::Command::new("fusermount3")
                 .arg("-u")
@@ -349,16 +356,18 @@ fn claim_bulk(handle: &DeviceHandle<GlobalContext>) -> Result<(u8, u8, u8), Box<
     Err("AOA accessory has no bulk endpoint pair".into())
 }
 
-fn mount_storage(path: &Path, selector: Option<&str>) -> Result<(), Box<dyn Error>> {
+fn mount_storage(path: &Path, selector: Option<&str>, write: bool) -> Result<(), Box<dyn Error>> {
     let path = path.canonicalize()?;
     if !path.is_dir() {
         return Err("mount point must be a directory".into());
     }
     let (_, handle) = negotiate_version(selector, "2")?;
     let (interface, input, output) = claim_bulk(&handle)?;
-    let result = filesystem::with_client(BulkTransport::new(&handle, input, output), |client| {
-        mount::mount(client, &path)
-    });
+    let result = filesystem::with_client(
+        BulkTransport::new(&handle, input, output),
+        write,
+        |client| mount::mount(client, &path),
+    );
     let release = handle.release_interface(interface);
     result?;
     release?;

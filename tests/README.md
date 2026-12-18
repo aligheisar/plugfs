@@ -34,3 +34,25 @@ and out-of-order byte ranges, and checks that opening a file for writing
 fails. For desktop checks, open the mount in Dolphin and Nautilus, open a
 document, enable thumbnails, and seek forward and backward in a mounted
 video. Record each app and device tested.
+
+## Writable mount smoke test
+
+Select a dedicated empty Android test folder and mount it with `plugfs mount
+--write`. Approve read and write access for the connection. For the emulator,
+use the debug v2 bridge and target only the simulator's USB topology. Verify
+the simulator before testing a physical device.
+
+```sh
+python3 tests/write-mount.py ~/mnt/plugfs
+plugfs unmount ~/mnt/plugfs
+```
+
+The check copies data in both directions, edits it, writes and syncs beyond
+4 GiB using a sparse file, uses two simultaneous handles, checks conflict
+and deletion behavior, and verifies that a failed replacement preserves the
+original. Remove the empty test directory with the Android Files app.
+
+For the private workspace, approve **Share PlugFS workspace (read and write)**
+and pass `--workspace` to the same test. This also covers atomic replacement
+with the old file still open, directory fsync, directory rename with an open
+descendant, cross-directory moves, and nonrecursive directory removal.
