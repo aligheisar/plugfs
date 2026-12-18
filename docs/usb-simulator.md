@@ -14,7 +14,9 @@ defines framed `PING` echo and the narrow `PUT1` upload; see
 The simulated USB accessory is a v1 transport bridge, not a PlugFS protocol
 peer. Production Linux code negotiates AOA and uses the accessory bulk IN/OUT
 endpoints with the same v1 records as a physical phone: four-byte unsigned
-big-endian payload length followed by a nonempty payload of at most 4096 bytes.
+big-endian payload length followed by a nonempty payload of at most 16379 bytes.
+The bridge enforces this absolute ceiling. The endpoints enforce the 4096-byte
+v1 and pre-HELLO ceiling and the selected v2 limit.
 TCP read boundaries and USB transfer boundaries are independent; the bridge
 buffers TCP bytes until a complete record is available and returns the framed
 bytes from USB IN. It checks the length prefix and rejects zero or oversized

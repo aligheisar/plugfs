@@ -161,12 +161,14 @@ See the [write protocol](protocol/PROTOCOL.md#writable-storage-operations) and
 
 ## Phase 07 — USB performance
 
-- [ ] Replace fixed 4 KiB application limit with bounded negotiated message sizes across host, Android and simulator.
-- [ ] Benchmark transfer sizes; reuse buffers and minimize copies, allocations and per-chunk logging.
-- [ ] Evaluate asynchronous libusb transfers and rusb limitations; pipeline transfers where supported.
-- [ ] Validate physical AOA read/write boundaries and optimize Android stream processing.
+- [x] Replace fixed 4 KiB application limit with bounded negotiated message sizes across host, Android and simulator.
+- [x] Benchmark transfer sizes; reuse buffers and minimize copies, allocations and per-chunk logging.
+- [x] Evaluate asynchronous libusb transfers and rusb limitations; pipeline transfers where supported.
+- [x] Validate physical AOA read/write boundaries and optimize Android stream processing.
 - [ ] Measure negotiated USB speed, sequential throughput, random-read and metadata latency, concurrent I/O, CPU, memory and battery.
 - [ ] Compare devices, cables and representative MTP workloads.
+
+See the [hardware results and transfer design](docs/usb-performance.md). Battery testing and the broader device, cable and MTP comparison remain open.
 
 **Acceptance:** Performance settings are justified by real hardware measurements, not simulator throughput.
 

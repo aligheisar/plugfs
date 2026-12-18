@@ -57,7 +57,7 @@ internal class V2Session(
         var established = false
         var lastRequestId = 0L
         var hasRequestId = false
-        var frameLimit = V2Protocol.MAX_FRAME_SIZE
+        var frameLimit = ProtocolSession.MAX_FRAME_SIZE
         var requestLimit = 1
         var storageEnabled = false
         var writeEnabled = false
@@ -73,7 +73,7 @@ internal class V2Session(
                 failure.get()?.let { throw it }
                 if (closed) throw IOException("Frame after GOODBYE")
                 if (payload.size > frameLimit) throw IOException("Frame exceeds negotiated limit")
-                val message = V2Protocol.decode(payload)
+                val message = V2Protocol.decode(payload, frameLimit)
                 if (message.kind != V2Protocol.Kind.REQUEST) throw IOException("Expected v2 request")
                 if (hasRequestId && java.lang.Long.compareUnsigned(message.requestId, lastRequestId) <= 0) throw IOException("Request IDs must increase")
                 lastRequestId = message.requestId
@@ -94,6 +94,7 @@ internal class V2Session(
                             (readU32(body, 12) and V2Storage.CAPABILITY) != 0L
                         writeEnabled = storageEnabled && effectiveFrame >= V2Storage.MIN_WRITE_FRAME && (readU32(body, 12) and V2Storage.WRITE_CAPABILITY) != 0L
                         frameLimit = effectiveFrame
+                        transport.setFrameLimit(effectiveFrame)
                         requestLimit = effectiveRequests
                         send(V2Protocol.Message(0, V2Protocol.Kind.RESPONSE, HELLO, message.requestId,
                             V2Protocol.BodyWriter().apply { u8(0); u8(0); u16(0); u32(effectiveFrame.toLong()); u32(effectiveRequests.toLong()); u32((if (storageEnabled) V2Storage.CAPABILITY else 0) or (if (writeEnabled) V2Storage.WRITE_CAPABILITY else 0)) }.toByteArray()))

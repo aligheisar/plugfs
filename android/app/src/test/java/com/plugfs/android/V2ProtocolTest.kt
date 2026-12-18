@@ -73,7 +73,7 @@ class V2ProtocolTest {
         assertEncodeFails { V2Protocol.encode(V2Protocol.Message(0, V2Protocol.Kind.REQUEST, 1, 0, byteArrayOf())) }
         assertEncodeFails { V2Protocol.encode(V2Protocol.Message(0, V2Protocol.Kind.EVENT, 1, 2, byteArrayOf())) }
         assertEncodeFails { V2Protocol.encode(V2Protocol.Message(0, V2Protocol.Kind.REQUEST, 3, 1, byteArrayOf())) }
-        assertEncodeFails { V2Protocol.encode(V2Protocol.Message(0, V2Protocol.Kind.RESPONSE, 1, 1, ByteArray(4077))) }
+        assertEncodeFails { V2Protocol.encode(V2Protocol.Message(0, V2Protocol.Kind.RESPONSE, 1, 1, ByteArray(V2Protocol.MAX_FRAME_SIZE - V2Protocol.HEADER_SIZE + 1))) }
     }
 
     @Test fun acceptsNegotiatedLimitsAndRejectsBadPayloadLimitArguments() {

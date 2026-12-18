@@ -12,6 +12,14 @@ internal class V2Storage(private val session: () -> StorageSession?) {
             if (opcode in writeOperations && !writeEnabled) throw StorageFailure(7, "Write capability was not negotiated")
             val input = V2Protocol.BodyReader(request.body)
             val storage = session() ?: throw SecurityException()
+            if (opcode == 0x21) {
+                val handle = input.validated { id() }
+                val offset = input.validated { u64() }
+                val count = input.validated { u32() }
+                input.finish()
+                require(count in 1..budget.toLong())
+                return response(request, opcode, storage.readAt(handle, offset, count.toInt()))
+            }
             val output = V2Protocol.BodyWriter()
             when (opcode) {
                 0x10 -> {
@@ -33,14 +41,6 @@ internal class V2Storage(private val session: () -> StorageSession?) {
                 }
                 0x14 -> storage.releaseWire(input.singleId(), directory = true)
                 0x20 -> output.u64(storage.open(input.singleId(), random = true))
-                0x21 -> {
-                    val handle = input.validated { id() }
-                    val offset = input.validated { u64() }
-                    val count = input.validated { u32() }
-                    input.finish()
-                    require(count in 1..budget.toLong())
-                    output.raw(storage.readAt(handle, offset, count.toInt()))
-                }
                 0x22 -> storage.releaseWire(input.singleId(), directory = false)
                 0x23 -> {
                     val id = input.validated { id() }

@@ -7,6 +7,7 @@ use crate::protocol::{MAX_FRAME, put_header};
 pub trait SessionTransport {
     fn send_frame(&mut self, payload: &[u8]) -> io::Result<()>;
     fn receive_frame(&mut self) -> io::Result<Vec<u8>>;
+    fn set_frame_limit(&mut self, _limit: usize) {}
 }
 
 pub fn verify_echo<T: SessionTransport>(transport: &mut T) -> io::Result<Vec<u8>> {
@@ -70,18 +71,19 @@ pub fn upload_chunk_size(remaining: u64) -> usize {
 
 /// Verify the negotiated control messages, failing closed on a v1 echo or invalid response.
 pub fn negotiate_v2<T: SessionTransport>(transport: &mut T) -> io::Result<crate::protocol::Hello> {
-    negotiate_v2_with(transport, 0)
+    negotiate_v2_with(transport, 0, crate::protocol::MAX_V2_FRAME as u32)
 }
 
 pub fn negotiate_v2_with<T: SessionTransport>(
     transport: &mut T,
     capabilities: u32,
+    max_frame: u32,
 ) -> io::Result<crate::protocol::Hello> {
     use crate::protocol::{Hello, V2Message, decode_v2, encode_v2};
     let offer = Hello {
         min_minor: 0,
         max_minor: 0,
-        max_frame: 4096,
+        max_frame,
         max_outstanding: 4,
         capabilities,
     };
@@ -103,7 +105,7 @@ pub fn negotiate_v2_with<T: SessionTransport>(
     let selected = Hello::decode_body(&response.body)?;
     if selected.min_minor != 0
         || selected.max_minor != 0
-        || !(64..=4096).contains(&selected.max_frame)
+        || !(64..=offer.max_frame).contains(&selected.max_frame)
         || !(1..=offer.max_outstanding).contains(&selected.max_outstanding)
         || selected.capabilities & !offer.capabilities != 0
     {
@@ -112,6 +114,7 @@ pub fn negotiate_v2_with<T: SessionTransport>(
             "invalid HELLO selection",
         ));
     }
+    transport.set_frame_limit(selected.max_frame as usize);
     Ok(selected)
 }
 

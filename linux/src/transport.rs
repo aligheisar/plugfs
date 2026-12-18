@@ -16,22 +16,40 @@ struct BulkReader<'a> {
     handle: &'a DeviceHandle<GlobalContext>,
     input: u8,
     pending: Vec<u8>,
+    chunk: Box<[u8]>,
+    limit: usize,
 }
 
 struct BulkWriter<'a> {
     handle: &'a DeviceHandle<GlobalContext>,
     output: u8,
+    packet_size: usize,
+    frame: Vec<u8>,
+    limit: usize,
 }
 
 impl<'a> BulkTransport<'a> {
-    pub fn new(handle: &'a DeviceHandle<GlobalContext>, input: u8, output: u8) -> Self {
+    pub fn new(
+        handle: &'a DeviceHandle<GlobalContext>,
+        input: u8,
+        output: u8,
+        packet_size: usize,
+    ) -> Self {
         Self {
             reader: BulkReader {
                 handle,
                 input,
                 pending: Vec::new(),
+                chunk: vec![0; 16 * 1024].into_boxed_slice(),
+                limit: protocol::MAX_FRAME,
             },
-            writer: BulkWriter { handle, output },
+            writer: BulkWriter {
+                handle,
+                output,
+                packet_size,
+                frame: Vec::new(),
+                limit: protocol::MAX_FRAME,
+            },
         }
     }
 
@@ -46,18 +64,15 @@ impl<'a> BulkTransport<'a> {
         let deadline = Instant::now() + Duration::from_secs(10);
         exchange_frames(
             requests,
-            |payload| writer.write_until(&protocol::encode_frame(payload)?, deadline),
+            |payload| writer.send_until(payload, deadline),
             || reader.receive_until(deadline),
             &mut on_reply,
         )
     }
 
-    pub fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.writer.write_all(bytes)
-    }
-
     pub fn send_frame(&mut self, payload: &[u8]) -> io::Result<()> {
-        self.write_all(&protocol::encode_frame(payload)?)
+        self.writer
+            .send_until(payload, Instant::now() + Duration::from_secs(5))
     }
 
     pub fn receive_frame(&mut self) -> io::Result<Vec<u8>> {
@@ -66,16 +81,28 @@ impl<'a> BulkTransport<'a> {
 }
 
 impl BulkWriter<'_> {
-    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.write_until(bytes, Instant::now() + Duration::from_secs(5))
-    }
-
-    fn write_until(&mut self, bytes: &[u8], deadline: Instant) -> io::Result<()> {
-        write_all(bytes, |chunk| {
+    fn send_until(&mut self, payload: &[u8], deadline: Instant) -> io::Result<()> {
+        if payload.is_empty() || payload.len() > self.limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid outgoing frame length",
+            ));
+        }
+        self.frame.clear();
+        self.frame
+            .extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        self.frame.extend_from_slice(payload);
+        let write = |chunk: &[u8]| {
             self.handle
                 .write_bulk(self.output, chunk, remaining(deadline)?)
                 .map_err(io::Error::other)
-        })
+        };
+        // Terminate packet-aligned OUT frames with short transfers. The gadget
+        // may otherwise wait for more bytes before returning its read.
+        let split = self.frame.len() - usize::from(self.frame.len() % self.packet_size == 0);
+        let (first, last) = self.frame.split_at(split);
+        write_all(first, write)?;
+        write_all(last, write)
     }
 }
 
@@ -85,10 +112,16 @@ impl BulkReader<'_> {
     }
 
     fn receive_until(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
-        read_frame(&mut self.pending, |chunk| {
-            self.handle
-                .read_bulk(self.input, chunk, remaining(deadline)?)
-                .map_err(io::Error::other)
+        read_frame_into(&mut self.pending, &mut self.chunk, self.limit, |chunk| {
+            loop {
+                let count = self
+                    .handle
+                    .read_bulk(self.input, chunk, remaining(deadline)?)
+                    .map_err(io::Error::other)?;
+                if count != 0 {
+                    return Ok(count);
+                }
+            }
         })
     }
 }
@@ -140,15 +173,30 @@ fn write_all(
     Ok(())
 }
 
+#[cfg(test)]
 fn read_frame(
     pending: &mut Vec<u8>,
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> io::Result<Vec<u8>> {
+    read_frame_into(
+        pending,
+        &mut [0; protocol::MAX_FRAME + 4],
+        protocol::MAX_FRAME,
+        &mut read,
+    )
+}
+
+fn read_frame_into(
+    pending: &mut Vec<u8>,
+    chunk: &mut [u8],
+    limit: usize,
     mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
 ) -> io::Result<Vec<u8>> {
     loop {
         if pending.len() >= 4 {
             let size =
                 u32::from_be_bytes(pending[..4].try_into().expect("four-byte header")) as usize;
-            if size == 0 || size > protocol::MAX_FRAME {
+            if size == 0 || size > limit {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "Invalid response frame length",
@@ -156,13 +204,12 @@ fn read_frame(
             }
             let frame_len = 4 + size;
             if pending.len() >= frame_len {
-                let remainder = pending.split_off(frame_len);
-                let frame = std::mem::replace(pending, remainder);
-                return protocol::decode_frame(&frame);
+                let payload = pending[4..frame_len].to_vec();
+                pending.drain(..frame_len);
+                return Ok(payload);
             }
         }
-        let mut chunk = [0u8; protocol::MAX_FRAME + 4];
-        let count = read(&mut chunk)?;
+        let count = read(chunk)?;
         if count == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -174,6 +221,11 @@ fn read_frame(
 }
 
 impl crate::session::SessionTransport for BulkTransport<'_> {
+    fn set_frame_limit(&mut self, limit: usize) {
+        self.reader.limit = limit;
+        self.writer.limit = limit;
+    }
+
     fn send_frame(&mut self, payload: &[u8]) -> io::Result<()> {
         BulkTransport::send_frame(self, payload)
     }
