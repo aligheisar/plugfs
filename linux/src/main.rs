@@ -1,4 +1,6 @@
 use clap::{CommandFactory, Parser, Subcommand};
+mod filesystem;
+mod mount;
 mod protocol;
 mod session;
 mod transport;
@@ -30,6 +32,16 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Devices,
+    /// Mount authorized Android storage read-only in the foreground
+    Mount {
+        path: PathBuf,
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Unmount a PlugFS mount
+    Unmount {
+        path: PathBuf,
+    },
     /// Negotiate a v2 control session on a newly attached Android device
     V2Check {
         #[arg(long)]
@@ -67,6 +79,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
         None => println!("{}", Cli::command().render_help()),
         Some(Command::Devices) => list_devices()?,
+        Some(Command::Mount { path, device }) => mount_storage(&path, device.as_deref())?,
+        Some(Command::Unmount { path }) => {
+            let status = std::process::Command::new("fusermount3")
+                .arg("-u")
+                .arg("--")
+                .arg(path)
+                .status()?;
+            if !status.success() {
+                return Err(format!("fusermount3 exited with {status}").into());
+            }
+        }
         Some(Command::V2Check { device }) => v2_check(&device)?,
         Some(Command::Probe { device }) => {
             let (device, handle) = negotiate(device.as_deref())?;
@@ -324,6 +347,22 @@ fn claim_bulk(handle: &DeviceHandle<GlobalContext>) -> Result<(u8, u8, u8), Box<
         }
     }
     Err("AOA accessory has no bulk endpoint pair".into())
+}
+
+fn mount_storage(path: &Path, selector: Option<&str>) -> Result<(), Box<dyn Error>> {
+    let path = path.canonicalize()?;
+    if !path.is_dir() {
+        return Err("mount point must be a directory".into());
+    }
+    let (_, handle) = negotiate_version(selector, "2")?;
+    let (interface, input, output) = claim_bulk(&handle)?;
+    let result = filesystem::with_client(BulkTransport::new(&handle, input, output), |client| {
+        mount::mount(client, &path)
+    });
+    let release = handle.release_interface(interface);
+    result?;
+    release?;
+    Ok(())
 }
 
 fn v2_check(selector: &str) -> Result<(), Box<dyn Error>> {

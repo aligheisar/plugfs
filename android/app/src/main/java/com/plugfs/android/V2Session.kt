@@ -10,10 +10,11 @@ import kotlin.concurrent.thread
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * V2 responder. The current ordinary dispatcher only performs side-effect-free work.
- * A storage dispatcher must define its own cancellation boundary before initiating effects.
+ * V2 responder. Handle changes commit when a worker starts, after which cancellation
+ * cannot suppress the response carrying the result.
  */
 internal class V2Session(
+    private val storage: V2Storage? = null,
     private val execute: (V2Protocol.Message) -> V2Protocol.Message = { request ->
         V2Protocol.Message(0, V2Protocol.Kind.RESPONSE, ERROR, request.requestId,
             V2Protocol.encodeError(V2Protocol.ErrorBody(UNSUPPORTED_OPERATION, 0, "Unsupported operation")))
@@ -22,7 +23,7 @@ internal class V2Session(
     fun process(input: InputStream, output: OutputStream, isRunning: () -> Boolean) {
         val transport = FrameTransport(input, output)
         val lock = Any()
-        data class Pending(val bulk: Boolean, var cancelled: Boolean = false)
+        data class Pending(val bulk: Boolean, var cancelled: Boolean = false, var committed: Boolean = false)
         val pending = mutableMapOf<Long, Pending>()
         val failure = AtomicReference<IOException?>(null)
         val workers = ThreadPoolExecutor(MAX_REQUESTS, MAX_REQUESTS, 0, TimeUnit.MILLISECONDS,
@@ -58,6 +59,7 @@ internal class V2Session(
         var hasRequestId = false
         var frameLimit = V2Protocol.MAX_FRAME_SIZE
         var requestLimit = 1
+        var storageEnabled = false
         var closed = false
         fun send(message: V2Protocol.Message, written: (() -> Unit)? = null) {
             failure.get()?.let { throw it }
@@ -87,10 +89,12 @@ internal class V2Session(
                         val effectiveFrame = minOf(peerFrame, V2Protocol.MAX_FRAME_SIZE.toLong()).toInt()
                         val effectiveRequests = minOf(peerRequests, MAX_REQUESTS.toLong()).toInt()
                         if (peerFrame == 0L || peerRequests == 0L || effectiveFrame < 64 || effectiveRequests < 1) throw IOException("Invalid HELLO limits")
+                        storageEnabled = storage != null && effectiveFrame >= V2Storage.MIN_FRAME &&
+                            (readU32(body, 12) and V2Storage.CAPABILITY) != 0L
                         frameLimit = effectiveFrame
                         requestLimit = effectiveRequests
                         send(V2Protocol.Message(0, V2Protocol.Kind.RESPONSE, HELLO, message.requestId,
-                            V2Protocol.BodyWriter().apply { u8(0); u8(0); u16(0); u32(effectiveFrame.toLong()); u32(effectiveRequests.toLong()); u32(0) }.toByteArray()))
+                            V2Protocol.BodyWriter().apply { u8(0); u8(0); u16(0); u32(effectiveFrame.toLong()); u32(effectiveRequests.toLong()); u32(if (storageEnabled) V2Storage.CAPABILITY else 0) }.toByteArray()))
                         established = true
                     }
                     GOODBYE -> {
@@ -110,11 +114,14 @@ internal class V2Session(
                             if (cancelPending) throw IOException("CANCEL already outstanding")
                             cancelPending = true
                             // Completion and cancellation both commit under this lock.
-                            val result: Byte = if (pending.containsKey(target)) {
-                                pending.getValue(target).cancelled = true
-                                0
-                            } else {
-                                1
+                            val operation = pending[target]
+                            val result: Byte = when {
+                                operation == null -> 1
+                                operation.committed -> 2
+                                else -> {
+                                    operation.cancelled = true
+                                    0
+                                }
                             }
                             send(V2Protocol.Message(0, V2Protocol.Kind.RESPONSE, CANCEL, message.requestId, byteArrayOf(result))) {
                                 synchronized(lock) { cancelPending = false }
@@ -140,9 +147,17 @@ internal class V2Session(
                             workers.execute {
                                 try {
                                     val cancelled = synchronized(lock) {
-                                        pending.getValue(message.requestId).cancelled
+                                        val operation = pending.getValue(message.requestId)
+                                        if (!operation.cancelled && storageEnabled && message.opcode in V2Storage.handleChanges) {
+                                            operation.committed = true
+                                        }
+                                        operation.cancelled
                                     }
-                                    val response = if (cancelled) null else execute(message)
+                                    val response = when {
+                                        cancelled -> null
+                                        storageEnabled -> checkNotNull(storage).execute(message, frameLimit)
+                                        else -> execute(message)
+                                    }
                                     if (response != null &&
                                         (response.kind != V2Protocol.Kind.RESPONSE || response.requestId != message.requestId)
                                     ) throw IOException("Invalid worker response")

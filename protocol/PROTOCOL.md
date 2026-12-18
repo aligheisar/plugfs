@@ -41,14 +41,14 @@ Values are stable within major version 2. Unassigned values are reserved. These 
 | `0x02` | GOODBYE | request/response | Graceful session closure |
 | `0x03` | ERROR | response | Common structured error body |
 | `0x04` | CANCEL | request/response | Best-effort cancellation |
-| `0x10` | LOOKUP | request/response | Operation body pending |
-| `0x11` | GETATTR | request/response | Operation body pending |
-| `0x12` | OPENDIR | request/response | Operation body pending |
-| `0x13` | READDIR | request/response | Operation body pending |
-| `0x14` | RELEASEDIR | request/response | Operation body pending |
-| `0x20` | OPEN | request/response | Operation body pending |
-| `0x21` | READ | request/response | Operation body pending |
-| `0x22` | RELEASE | request/response | Operation body pending |
+| `0x10` | LOOKUP | request/response | Read-only storage |
+| `0x11` | GETATTR | request/response | Read-only storage |
+| `0x12` | OPENDIR | request/response | Read-only storage |
+| `0x13` | READDIR | request/response | Read-only storage |
+| `0x14` | RELEASEDIR | request/response | Read-only storage |
+| `0x20` | OPEN | request/response | Read-only storage |
+| `0x21` | READ | request/response | Read-only storage |
+| `0x22` | RELEASE | request/response | Read-only storage |
 | `0x30` | CREATE | request/response | Reserved for later phase |
 | `0x31` | WRITE | request/response | Reserved for later phase |
 | `0x32` | TRUNCATE | request/response | Reserved for later phase |
@@ -59,7 +59,7 @@ Values are stable within major version 2. Unassigned values are reserved. These 
 | `0x37` | RMDIR | request/response | Reserved for later phase |
 | `0x38` | UNLINK | request/response | Reserved for later phase |
 | `0x39` | RENAME | request/response | Reserved for later phase |
-| `0x3a` | STATFS | request/response | Reserved for later phase |
+| `0x3a` | STATFS | request/response | Read-only storage |
 
 Successful responses echo the request's opcode and request ID and carry that operation's success body. A failed operation has kind `response`, opcode `ERROR`, and the same request ID. A request using an unknown or unsupported opcode receives `ERROR/UNSUPPORTED_OPERATION` when the request ID can be safely read. Malformed envelopes or control messages close the session; an unknown operation in an established session receives `UNSUPPORTED_OPERATION` when a response can be sent safely.
 
@@ -102,9 +102,48 @@ Error code assignments are stable within v2. Message text is diagnostic and must
 
 ## Handles and 64-bit quantities
 
-File and directory handles are opaque `u64` values scoped to a single live session. Zero is invalid. The peer that creates a handle returns it; the other peer echoes it in subsequent operations. Handles are not paths or persistent identifiers. A released handle must remain invalid for the rest of the session, and all handles become invalid when the session ends. Duplicate-release behavior remains pending operation definitions; allocation must respect the session limit below.
+File and directory handles are opaque `u64` values scoped to a single live session. Zero is invalid. The peer that creates a handle returns it; the other peer echoes it in subsequent operations. Handles are not paths or persistent identifiers. A released handle must remain invalid for the rest of the session, and all handles become invalid when the session ends. A duplicate release, an unknown handle, or a wrong handle type returns STALE_HANDLE. Allocation must respect the session limit below.
 
-File sizes and byte offsets are `u64` byte counts. Reads carry a `u64` offset and a `u32` requested length; successful read data is a length-prefixed byte array and may be shorter at end-of-file. No signed or 32-bit truncation is permitted. Operation body field order, read limits, partial-I/O rules and out-of-range behavior remain pending operation definitions.
+File sizes and offsets use 64-bit fields. Android supports values through
+`2^63 - 1`.
+
+## Read-only storage operations
+
+Capability bit 0 (mask `0x00000001`) enables these operations when offered and
+the negotiated maximum frame is at least 512 bytes. Other peers retain
+control-only behavior. Storage operations require approval for the current
+connection and a valid Android folder grant. Root object ID is 1. Object IDs
+are stable within the session and invalidated on disconnect.
+
+| Operation | Request | Successful response |
+|---|---|---|
+| LOOKUP | `u64 parent`, string basename | Metadata |
+| GETATTR | `u64 object` | Metadata |
+| OPENDIR | `u64 object` | `u64 directory_handle` |
+| READDIR | `u64 directory_handle`, `u64 cookie` | `u64 next_cookie`, `u16 count`, then count metadata records |
+| RELEASEDIR | `u64 directory_handle` | Empty |
+| OPEN | `u64 object` | `u64 file_handle` |
+| READ | `u64 file_handle`, `u64 offset`, `u32 length` | Raw bytes, with length given by the message body length |
+| RELEASE | `u64 file_handle` | Empty |
+| STATFS | Empty | Empty, indicating unknown capacity |
+
+Metadata encodes `u64 object`, `u8 type` (1 file, 2 directory), `u64 size`,
+`u64 modified_millis` since the Unix epoch, and a string name. All ones in size
+or modification time indicates an unknown value. Basenames are UTF-8 of 1–255
+bytes and exclude separators, NUL, and the special names `.` and `..`.
+
+Each open directory has a bounded enumeration snapshot. Cookie zero starts at
+the beginning. The continuation after each entry is its one-based index in the
+snapshot. A nonzero next cookie equals the supplied cookie plus the number
+returned. A zero next cookie means the current page reaches EOF, even if it
+contains entries. Pages fit the negotiated frame, and enumeration includes
+attributes for each entry. Reopen to observe a new snapshot.
+
+READ lengths range from 1 to the negotiated frame size minus the 20-byte
+header. The response may be shorter at EOF and empty at or past EOF. Reads
+never advance a shared cursor visible to the client. Providers without
+seekable file descriptors return UNSUPPORTED_OPERATION on OPEN. Handle
+allocation and release cannot be cancelled once their worker starts.
 
 ## Session negotiation and limits
 
@@ -121,9 +160,9 @@ HELLO request and success response have the same fixed 16-byte body, with no tra
 | 8 | 4 | Maximum outstanding ordinary requests |
 | 12 | 4 | Capability bits |
 
-The request advertises host limits and supported minor range; the response selects one version by setting both minor fields to the selected value, and supplies the effective limits and capability intersection. The server selects the highest common minor version; in this draft both ranges are `0..0`. HELLO headers use major 2 and minor 0; after HELLO all headers use the selected minor. Unknown capability bits in a request are ignored and cleared in the response; a response must not set an unoffered bit. No capabilities are assigned in this draft, so implementations send zero. Filesystem operations cannot be assumed available merely because HELLO succeeds; operation capability assignments remain future work.
+The request advertises host limits and supported minor range; the response selects one version by setting both minor fields to the selected value, and supplies the effective limits and capability intersection. The server selects the highest common minor version; in this draft both ranges are `0..0`. HELLO headers use major 2 and minor 0; after HELLO all headers use the selected minor. Unknown capability bits in a request are ignored and cleared in the response; a response must not set an unoffered bit. The read-only storage capability is defined above.
 
-Both advertised limits must be nonzero. The effective frame payload maximum is the minimum of both advertisements and 4096; it must be at least 64 bytes. The effective outstanding ordinary request limit is the minimum of both advertisements and 64; it must be at least one. The response carries these effective values. These limits apply in both directions after HELLO and include the 20-byte message header but exclude the four-byte transport prefix. Check lengths before allocation, including integer overflow; a frame exceeding the applicable limit terminates the connection. The sender must not exceed the outstanding limit; CANCEL has one separate reserved slot, permitting at most one outstanding CANCEL even when ordinary slots are full. HELLO and GOODBYE are not ordinary requests. A receiver must bound queued data and execution to these limits, reject further ordinary requests with `RESOURCE_EXHAUSTED` when it can safely respond, and close if it cannot safely do so. At most 64 file and directory handles combined may be live per session; attempts to exceed this return `RESOURCE_EXHAUSTED`. Error messages are limited to 256 UTF-8 bytes and must also fit the effective frame limit.
+Both advertised limits must be nonzero. The effective frame payload maximum is the minimum of both advertisements and 4096; it must be at least 64 bytes. The effective outstanding ordinary request limit is the minimum of both advertisements and 64; it must be at least one. The response carries these effective values. These limits apply in both directions after HELLO and include the 20-byte message header but exclude the four-byte transport prefix. Check lengths before allocation, including integer overflow; a frame exceeding the applicable limit terminates the connection. The sender must not exceed the outstanding limit; CANCEL has one separate reserved slot, permitting at most one outstanding CANCEL even when ordinary slots are full. HELLO and GOODBYE are not ordinary requests. A receiver must bound queued data and execution to these limits, reject further ordinary requests with `RESOURCE_EXHAUSTED` when it can safely respond, and close if it cannot safely do so. At most 32 file and directory handles combined may be live per session; attempts to exceed this return `RESOURCE_EXHAUSTED`. The Android backend also caps object IDs at 8192 per session, including root. Error messages are limited to 256 UTF-8 bytes and must also fit the effective frame limit.
 
 Request IDs are nonzero and strictly increasing in request transmission order for the entire connection, including control requests; never reuse an ID even after completion. The host closes before exhausting IDs. Exactly one terminal response is sent per accepted request unless the transport fails. Responses may arrive out of order. An unknown response ID or duplicate response is a protocol failure and closes the session.
 
