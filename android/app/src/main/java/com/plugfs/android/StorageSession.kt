@@ -4,6 +4,8 @@ import java.io.Closeable
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
+import java.io.FileInputStream
+import java.nio.ByteBuffer
 
 internal data class StorageEntry(
     val key: String,
@@ -19,7 +21,10 @@ internal interface StorageTree {
     fun stat(key: String): StorageEntry
     fun children(key: String): Sequence<StorageEntry>
     fun open(key: String): InputStream
+    fun openRandom(key: String): FileInputStream = throw StorageFailure(7, "File is not seekable")
 }
+
+internal class StorageFailure(val code: Long, message: String) : IOException(message)
 
 /** IDs are valid only in the issuing session. Provider keys never cross the backend boundary. */
 internal class StorageSession(
@@ -39,8 +44,11 @@ internal class StorageSession(
     private data class Handle(val key: String, val stream: InputStream)
 
     private val handles = mutableMapOf<Long, Handle>()
+    private data class Directory(val key: String, val snapshot: List<Metadata>)
+
+    private val directories = mutableMapOf<Long, Directory>()
     private var nextHandle = 1L
-    private var closed = false
+    @Volatile private var closed = false
 
     @Synchronized
     fun stat(id: Long = 1): Metadata = access { metadata(tree.stat(key(id))) }
@@ -49,24 +57,27 @@ internal class StorageSession(
     fun lookup(parent: Long, name: String): Metadata = access {
         require(validName(name)) { "Invalid basename" }
         val matches = entries(parent).filter { it.name == name }.take(2).toList()
-        if (matches.size > 1) throw IOException("Ambiguous document name")
+        if (matches.size > 1) throw StorageFailure(8, "Ambiguous document name")
         metadata(matches.singleOrNull() ?: throw FileNotFoundException())
     }
 
     @Synchronized
     fun list(parent: Long): List<Metadata> = access {
         val entries = entries(parent).take(MAX_OBJECTS + 1).toList()
-        if (entries.size > MAX_OBJECTS) throw IOException("Directory exceeds enumeration limit")
+        if (entries.size > MAX_OBJECTS) throw StorageFailure(11, "Directory exceeds enumeration limit")
         val names = entries.groupingBy { it.name }.eachCount()
-        entries.filter { names[it.name] == 1 }.map(::metadata)
+        val visible = entries.filter { names[it.name] == 1 }
+        val newKeys = visible.asSequence().map { it.key }.filterNot(ids::containsKey).distinct().count()
+        if (objects.size + newKeys > MAX_OBJECTS) throw StorageFailure(11, "Object limit reached")
+        visible.map(::metadata)
     }
 
     @Synchronized
-    fun open(id: Long): Long = access {
-        if (handles.size >= MAX_HANDLES || nextHandle == Long.MAX_VALUE) throw IOException("Handle limit reached")
+    fun open(id: Long, random: Boolean = false): Long = access {
+        checkHandleLimit()
         val key = key(id)
-        if (tree.stat(key).directory) throw IOException("Expected a file")
-        val stream = tree.open(key)
+        if (tree.stat(key).directory) throw StorageFailure(5, "Expected a file")
+        val stream = if (random) tree.openRandom(key) else tree.open(key)
         nextHandle++.also { handles[it] = Handle(key, stream) }
     }
 
@@ -79,6 +90,61 @@ internal class StorageSession(
         buffer.copyOf(opened.stream.read(buffer).coerceAtLeast(0))
     }
 
+    fun readAt(handle: Long, offset: Long, count: Int): ByteArray = access {
+        require(offset >= 0 && count >= 0)
+        val opened = synchronized(this) {
+            handles[handle] ?: throw StorageFailure(9, "Invalid file handle")
+        }
+        tree.stat(opened.key)
+        val stream = opened.stream as? FileInputStream ?: throw StorageFailure(7, "File is not seekable")
+        val buffer = ByteBuffer.allocate(count)
+        while (buffer.hasRemaining()) {
+            val position = buffer.position()
+            if (offset > Long.MAX_VALUE - position) break
+            if (stream.channel.read(buffer, offset + position) <= 0) break
+        }
+        buffer.array().copyOf(buffer.position())
+    }
+
+    @Synchronized
+    fun openDirectory(id: Long): Long = access {
+        checkHandleLimit()
+        val directory = Directory(key(id), list(id))
+        nextHandle++.also { directories[it] = directory }
+    }
+
+    data class DirectoryPage(val next: Long, val entries: List<ByteArray>)
+
+    @Synchronized
+    fun readDirectory(handle: Long, cookie: Long, budget: Int, encode: (Metadata) -> ByteArray): DirectoryPage = access {
+        val directory = directories[handle] ?: throw StorageFailure(9, "Invalid directory handle")
+        tree.stat(directory.key)
+        val snapshot = directory.snapshot
+        require(cookie in 0..snapshot.size.toLong()) { "Invalid directory cookie" }
+        var index = cookie.toInt()
+        var remaining = budget
+        val entries = mutableListOf<ByteArray>()
+        while (index < snapshot.size) {
+            val encoded = encode(snapshot[index])
+            if (encoded.size > remaining) break
+            entries.add(encoded)
+            remaining -= encoded.size
+            index++
+        }
+        check(entries.isNotEmpty() || index == snapshot.size)
+        DirectoryPage(if (index == snapshot.size) 0 else index.toLong(), entries)
+    }
+
+    @Synchronized
+    fun releaseWire(handle: Long, directory: Boolean) = access {
+        if (directory) {
+            if (directories.remove(handle) == null) throw StorageFailure(9, "Invalid directory handle")
+        } else {
+            val opened = handles.remove(handle) ?: throw StorageFailure(9, "Invalid file handle")
+            opened.stream.close()
+        }
+    }
+
     @Synchronized
     fun release(handle: Long) {
         handles.remove(handle)?.stream?.close()
@@ -89,21 +155,28 @@ internal class StorageSession(
         closed = true
         handles.values.forEach { runCatching { it.stream.close() } }
         handles.clear()
+        directories.clear()
         objects.clear()
         ids.clear()
+    }
+
+    private fun checkHandleLimit() {
+        if (handles.size + directories.size >= MAX_HANDLES || nextHandle == Long.MAX_VALUE) {
+            throw StorageFailure(11, "Handle limit reached")
+        }
     }
 
     private fun key(id: Long) = objects[id] ?: throw FileNotFoundException()
 
     private fun entries(parent: Long): Sequence<StorageEntry> {
         val key = key(parent)
-        if (!tree.stat(key).directory) throw IOException("Expected a directory")
+        if (!tree.stat(key).directory) throw StorageFailure(4, "Expected a directory")
         return tree.children(key).filter { validName(it.name) }
     }
 
     private fun metadata(entry: StorageEntry): Metadata {
         val id = ids.getOrPut(entry.key) {
-            if (objects.size >= MAX_OBJECTS) throw IOException("Object limit reached")
+            if (objects.size >= MAX_OBJECTS) throw StorageFailure(11, "Object limit reached")
             (objects.size + 1L).also { objects[it] = entry.key }
         }
         return Metadata(id, entry.name, entry.directory, entry.size, entry.modifiedMillis)
@@ -125,7 +198,7 @@ internal class StorageSession(
     }
 
     private fun validName(name: String) =
-        name.isNotEmpty() && name != "." && name != ".." && name.none { it == '/' || it == '\\' || it == '\u0000' }
+        name.toByteArray(Charsets.UTF_8).size in 1..255 && name != "." && name != ".." && name.none { it == '/' || it == '\\' || it == '\u0000' }
 
     private companion object {
         const val MAX_OBJECTS = 8192

@@ -16,7 +16,7 @@ class StorageSmoke : Instrumentation() {
         val result = Bundle()
         val status = runCatching { verify() }.fold(
             onSuccess = {
-                result.putString("stream", "Phase 4 SAF smoke passed\n")
+                result.putString("stream", "SAF authorization, enumeration and random-read smoke passed\n")
                 -1
             },
             onFailure = {
@@ -43,10 +43,16 @@ class StorageSmoke : Instrumentation() {
             check(storage.stat(file.id) == file)
             check(file.size == 128L)
             val handle = storage.open(file.id)
-            check(storage.read(handle, 4096).size == 128)
+            val contents = storage.read(handle, 4096)
+            check(contents.size == 128)
             check(storage.read(handle, 4096).isEmpty())
             storage.release(handle)
             check(runCatching { storage.read(handle, 4096) }.exceptionOrNull() is FileNotFoundException)
+            val random = storage.open(file.id, random = true)
+            check(storage.readAt(random, 120, 32).contentEquals(contents.copyOfRange(120, 128)))
+            check(storage.readAt(random, 5, 23).contentEquals(contents.copyOfRange(5, 28)))
+            check(storage.readAt(random, 1L shl 32, 32).isEmpty())
+            storage.releaseWire(random, directory = false)
             val revokedHandle = storage.open(file.id)
             context.contentResolver.releasePersistableUriPermission(folder, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             check(runCatching { storage.read(revokedHandle, 4096) }.exceptionOrNull() is SecurityException)

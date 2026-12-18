@@ -96,16 +96,32 @@ See the [Android storage decision and device smoke test](docs/android-storage.md
 
 ## Phase 05 — Read-only native filesystem
 
-- [ ] Implement LOOKUP, GETATTR, OPENDIR, READDIR, batched READDIRPLUS or equivalent, RELEASEDIR and STATFS.
-- [ ] Implement OPEN, offset-based READ and RELEASE.
-- [ ] Define directory pagination and continuation tokens; test thousands of entries.
-- [ ] Evaluate Rust FUSE libraries; implement read-only adapter, inode lifecycle and errno mapping.
-- [ ] Implement manual mount/unmount and concurrent FUSE requests.
-- [ ] Test Dolphin, Nautilus, terminal browsing, document opening, thumbnails and video seeking.
+- [x] Implement LOOKUP, GETATTR, OPENDIR, READDIR, batched READDIRPLUS or equivalent, RELEASEDIR and STATFS.
+- [x] Implement OPEN, offset-based READ and RELEASE.
+- [x] Define directory pagination and continuation tokens; test thousands of entries.
+- [x] Evaluate Rust FUSE libraries; implement read-only adapter, inode lifecycle and errno mapping.
+- [x] Implement manual mount/unmount and concurrent FUSE requests.
+- [x] Test Dolphin, Nautilus, terminal browsing, document opening, thumbnails and video seeking.
 
 **Acceptance:** Linux can mount and browse Android storage and read byte ranges without copying entire files first.
 
 **Release target:** First usable read-only prototype.
+
+Phase 05 uses fuser 0.17 for its Linux FUSE bindings, concurrent callbacks,
+and support for Rust 1.85 without a build-time libfuse dependency. Polyfuse
+offers lower-level asynchronous request handling, which would require more
+adapter code for this synchronous USB transport. Inodes use the Android
+session's bounded object IDs and expire with the mount.
+[fuser documentation](https://docs.rs/fuser/0.17.0)
+
+Mount smoke tests passed on the Android 12 emulator over USB/IP and the Moto
+g84 5G over physical AOA. Each run checked 3,100 directory entries, concurrent
+offset reads, read-only enforcement, and manual unmount. Nautilus browsed the
+emulator mount and Dolphin browsed the phone mount. Poppler opened the PDF,
+and FFmpeg tools generated thumbnails and sought the video forward and
+backward on both mounts. The final host build passed four concurrent readers,
+memory-mapped reads, and revocation of read access on an already-open file on
+both the emulator and the physical device.
 
 ## Phase 06 — Read-write filesystem
 
@@ -198,7 +214,7 @@ tests/simulator-e2e.sh emulator-5554
 | Wire format and message limits | 02 |
 | Concurrency model | 03 |
 | Android storage and authorization model | 04 |
-| FUSE library | 05 |
+| FUSE library | 05 — fuser |
 | Write durability | 06 |
 | Optimal USB transfer sizes | 07 |
 | Cache consistency | 08 |

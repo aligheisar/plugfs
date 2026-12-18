@@ -5,6 +5,11 @@ import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
@@ -39,7 +44,7 @@ internal class SafStorageTree(
         return query(uri).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
-                    if (size >= 8192) throw IOException("Directory exceeds enumeration limit")
+                    if (size >= 8192) throw StorageFailure(11, "Directory exceeds enumeration limit")
                     add(cursor.entry())
                 }
             }
@@ -48,6 +53,18 @@ internal class SafStorageTree(
 
     override fun open(key: String): InputStream =
         resolver.openInputStream(checkedDocument(key)) ?: throw FileNotFoundException()
+
+    override fun openRandom(key: String): FileInputStream {
+        val descriptor = resolver.openFileDescriptor(checkedDocument(key), "r") ?: throw FileNotFoundException()
+        try {
+            Os.lseek(descriptor.fileDescriptor, 0, OsConstants.SEEK_CUR)
+            return ParcelFileDescriptor.AutoCloseInputStream(descriptor)
+        } catch (error: ErrnoException) {
+            runCatching { descriptor.close() }
+            if (error.errno == OsConstants.ESPIPE) throw StorageFailure(7, "File is not seekable")
+            throw IOException("Could not check file seekability", error)
+        }
+    }
 
     private fun checkedDocument(key: String): Uri {
         val uri = document(key)

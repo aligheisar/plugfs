@@ -12,9 +12,8 @@ on disconnect, service shutdown, or process death.
 
 Approval applies to the attached accessory connection. AOA accessory fields
 do not authenticate the computer. Each new connection starts without storage
-approval, and the debug TCP bridge receives no production approval window.
-Phase 4 provides the Android backend and approval lifecycle. Phase 5 adds
-filesystem requests to the wire protocol.
+approval, and the debug TCP bridge requires its own explicit connection approval.
+The bridge is present only in debug builds.
 
 ## Backend decision
 
@@ -40,10 +39,10 @@ IDs to open file handles. IDs have session lifetime. Each access checks the
 persisted read grant, and document access uses the tree URI and provider
 ancestry checks. Lookup accepts one basename per parent ID. Invalid names and
 ambiguous provider names are excluded from listings. A session is limited to
-8,192 objects and 32 open streams. Listings are bounded and unpaged in Phase 4.
-
-The backend implements sequential reads. SAF read descriptors can be pipes or
-seekable files, so offset reads require checking the actual descriptor.
+8,192 objects and 32 combined file and directory handles. Open directories
+hold bounded snapshots and return paged metadata. Files are read at explicit
+offsets through seekable descriptors. A provider returning a pipe cannot
+serve a filesystem OPEN.
 Writable flags describe provider operations and do not establish random-write,
 atomic rename, or durability semantics. The selected grant is read-only,
 so random writes are unavailable. [ContentResolver descriptor contract](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,%20java.lang.String))

@@ -8,6 +8,7 @@ internal object StorageAccess {
     class Connection internal constructor() {
         @Volatile
         internal var authorized = false
+        @Volatile
         internal var session: StorageSession? = null
     }
 

@@ -27,3 +27,30 @@ On Linux, build with `just build-linux` and inspect `plugfs devices` for manufac
 ## Limitations
 
 There is no filesystem, FUSE/GVfs integration, directory browsing, overwrite UI, cryptography, release signing or automatic reconnection policy. The initial `put` command only writes a single named file into `Downloads/PlugFS`; it does not implement a general file manager. The Linux probe/echo/put commands may require a retry on hosts that delay AOA re-enumeration. Physical hardware behavior is outside CI.
+
+## Mount Android storage read-only
+
+Install the Linux FUSE 3 runtime (`fusermount3`) and the PlugFS udev rule.
+Choose a folder in the Android app, then start a foreground mount. Use
+`plugfs devices` to find the USB bus and port selector when multiple devices
+are attached.
+
+```sh
+mkdir -p ~/mnt/plugfs
+plugfs mount ~/mnt/plugfs --device USB-BUS-PORT
+# In another terminal, after approving access on Android:
+ls -la ~/mnt/plugfs
+plugfs unmount ~/mnt/plugfs
+```
+
+Open PlugFS on Android after AOA connects and approve read access for that
+connection. The mount command waits up to two minutes for approval.
+The mount uses the selected SAF folder and supports range reads on seekable
+files. Ownership and permissions are synthesized for the mounting user.
+Provider capacity is unavailable. Reopen a directory to refresh its listing.
+File reads use FUSE direct I/O so later reads go through Android access checks.
+Memory mapping requires kernel support for FUSE direct-I/O mappings.
+After a USB disconnect, unmount and reconnect for a fresh session.
+
+See the [read-only mount verification guide](tests/README.md) for a terminal
+smoke test.

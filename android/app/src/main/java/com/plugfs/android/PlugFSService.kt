@@ -68,7 +68,7 @@ class PlugFSService : Service() {
         storageConnection = connection
         worker = thread(name = "plugfs-accessory") {
             try {
-                processStream(FileInputStream(opened.fileDescriptor), FileOutputStream(opened.fileDescriptor), protocolVersion(accessory))
+                processStream(FileInputStream(opened.fileDescriptor), FileOutputStream(opened.fileDescriptor), protocolVersion(accessory), connection)
             } catch (error: IOException) {
                 Log.i(TAG, "Accessory stream closed", error)
             } finally {
@@ -109,8 +109,8 @@ class PlugFSService : Service() {
         })
     }
 
-    private fun processStream(input: InputStream, output: OutputStream, version: String = "1") {
-        if (version == "2") V2Session().process(input, output) { running }
+    private fun processStream(input: InputStream, output: OutputStream, version: String, connection: StorageAccess.Connection?) {
+        if (version == "2") V2Session(V2Storage { connection?.session }).process(input, output) { running }
         else protocol.process(input, output) { running }
     }
 
@@ -127,6 +127,8 @@ class PlugFSService : Service() {
         if (!BuildConfig.DEBUG || worker?.isAlive == true) return
         running = true
         updateNotification("Connecting to simulator")
+        val connection = if (version == "2") StorageAccess.begin() else null
+        storageConnection = connection
         worker = thread(name = "plugfs-debug-tcp") {
             var socket: java.net.Socket? = null
             try {
@@ -134,12 +136,13 @@ class PlugFSService : Service() {
                 debugSocket = socket
                 val connected = socket
                 Log.i(TAG, "Debug simulator TCP connected")
-                processStream(connected.getInputStream(), connected.getOutputStream(), version)
+                processStream(connected.getInputStream(), connected.getOutputStream(), version, connection)
             } catch (error: IOException) {
                 Log.i(TAG, "Debug simulator TCP closed", error)
             } finally {
                 runCatching { socket?.close() }
                 if (debugSocket === socket) debugSocket = null
+                connection?.let { StorageAccess.end(it)?.close() }
                 handler.post {
                     running = false
                     stopSelf()
