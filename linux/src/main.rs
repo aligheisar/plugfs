@@ -2,6 +2,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 mod filesystem;
 mod mount;
 mod protocol;
+mod raw_bench;
+mod raw_queue;
 mod session;
 mod transport;
 
@@ -38,6 +40,9 @@ enum Command {
         /// Maximum v2 payload to offer, in bytes
         #[arg(long, default_value_t = protocol::MAX_V2_FRAME as u32, value_parser = clap::value_parser!(u32).range(554..=protocol::MAX_V2_FRAME as i64))]
         max_frame: u32,
+        /// Experimentally pipeline the ordered chunks of a large FUSE read
+        #[arg(long)]
+        pipeline_reads: bool,
         /// Request writable access for this mount
         #[arg(long)]
         write: bool,
@@ -66,6 +71,38 @@ enum Command {
         #[arg(long)]
         device: Option<String>,
     },
+    /// Measure authorized v2 storage without mounting FUSE
+    StorageBench {
+        #[arg(long)]
+        device: String,
+        #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u32).range(1..=1024))]
+        mib: u32,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        repeats: u32,
+    },
+    /// Measure v2 framed echo throughput without Android storage
+    FramedBench {
+        #[arg(long)]
+        device: String,
+        #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u32).range(1..=1024))]
+        mib: u32,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        repeats: u32,
+        #[arg(long, default_value_t = protocol::MAX_V2_FRAME as u32, value_parser = clap::value_parser!(u32).range(64..=protocol::MAX_V2_FRAME as i64))]
+        max_frame: u32,
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=4))]
+        window: u32,
+    },
+    /// Measure memory-to-memory AOA with a debug Android build
+    RawBench {
+        #[arg(long)]
+        device: String,
+        /// Repeatable UPLOAD_MIB:DOWNLOAD_MIB:CHUNK_BYTES:QUEUE_DEPTH
+        #[arg(long = "profile", required = true)]
+        profiles: Vec<raw_bench::Profile>,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        repeats: u32,
+    },
     /// Measure echo latency and optionally USB upload throughput
     Bench {
         #[arg(long, default_value_t = 100)]
@@ -90,7 +127,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             device,
             write,
             max_frame,
-        }) => mount_storage(&path, device.as_deref(), write, max_frame)?,
+            pipeline_reads,
+        }) => mount_storage(&path, device.as_deref(), write, max_frame, pipeline_reads)?,
         Some(Command::Unmount { path }) => {
             let status = std::process::Command::new("fusermount3")
                 .arg("-u")
@@ -113,6 +151,50 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Some(Command::Echo { device }) => echo(device.as_deref())?,
         Some(Command::Put { file, device }) => put_file(&file, device.as_deref())?,
+        Some(Command::StorageBench {
+            device,
+            mib,
+            repeats,
+        }) => {
+            with_storage(
+                Some(&device),
+                true,
+                protocol::MAX_V2_FRAME as u32,
+                |client| mount::bench_storage(client, mib, repeats),
+            )?;
+        }
+        Some(Command::FramedBench {
+            device,
+            mib,
+            repeats,
+            max_frame,
+            window,
+        }) => {
+            let (device, handle) = negotiate_version(Some(&device), "bench-v2")?;
+            let (_, input, output, packet) = claim_bulk(&handle)?;
+            info!(speed = ?device.speed(), packet, "Negotiated framed benchmark USB link");
+            let mut transport = BulkTransport::new(&handle, input, output, packet);
+            raw_bench::framed(&mut transport, mib, repeats, max_frame, window)?;
+        }
+        Some(Command::RawBench {
+            device,
+            profiles,
+            repeats,
+        }) => {
+            let (device, handle) = negotiate_version(Some(&device), "bench")?;
+            let (_, input, output, packet) = claim_bulk(&handle)?;
+            info!(speed = ?device.speed(), packet, "Negotiated raw benchmark USB link");
+            let benchmark = raw_bench::Benchmark {
+                handle: &handle,
+                input,
+                output,
+                packet,
+            };
+            for profile in profiles {
+                benchmark.run(profile, repeats)?;
+            }
+            benchmark.finish()?;
+        }
         Some(Command::Bench {
             iterations,
             upload_bytes,
@@ -220,7 +302,7 @@ fn negotiate_version(
         .collect::<Vec<_>>();
     if let Some(device) = select_device(accessories, selector)? {
         if version != "1" {
-            return Err("Reconnect the device outside accessory mode before selecting v2".into());
+            return Err("Reconnect the device outside accessory mode before selecting a different accessory protocol".into());
         }
         let handle = device.open().map_err(|e| {
             format!("Opening AOA device failed ({e}); check USB permissions and reconnect")
@@ -366,11 +448,23 @@ fn mount_storage(
     selector: Option<&str>,
     write: bool,
     max_frame: u32,
+    pipeline_reads: bool,
 ) -> Result<(), Box<dyn Error>> {
     let path = path.canonicalize()?;
     if !path.is_dir() {
         return Err("mount point must be a directory".into());
     }
+    with_storage(selector, write, max_frame, |client| {
+        mount::mount(client, &path, pipeline_reads)
+    })
+}
+
+fn with_storage(
+    selector: Option<&str>,
+    write: bool,
+    max_frame: u32,
+    run: impl FnOnce(filesystem::Client) -> std::io::Result<()>,
+) -> Result<(), Box<dyn Error>> {
     let (device, handle) = negotiate_version(selector, "2")?;
     let (interface, input, output, packet_size) = claim_bulk(&handle)?;
     info!(speed = ?device.speed(), "Negotiated USB link");
@@ -378,7 +472,7 @@ fn mount_storage(
         BulkTransport::new(&handle, input, output, packet_size),
         write,
         max_frame,
-        |client| mount::mount(client, &path),
+        run,
     );
     let release = handle.release_interface(interface);
     result?;

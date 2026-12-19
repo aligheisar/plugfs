@@ -1,0 +1,18 @@
+{
+  "Bi:1:018:1": {
+    "span_us": 5984192,
+    "host_queue_empty_us": 56978,
+    "successful_completions": 289,
+    "bytes": 4217599,
+    "zero_completions": 0,
+    "max_pending": 1
+  },
+  "Bo:1:018:1": {
+    "span_us": 5984207,
+    "host_queue_empty_us": 5974235,
+    "successful_completions": 290,
+    "bytes": 12760,
+    "zero_completions": 0,
+    "max_pending": 1
+  }
+}

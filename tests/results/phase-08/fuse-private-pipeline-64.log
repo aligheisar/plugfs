@@ -1,0 +1,50 @@
+rep=1
+Sequential write: 8.80 MiB/s (7.276 s)
+Sequential write: median 12.816 ms, p95 21.344 ms
+fsync: 226.042 ms
+Sequential read: 20.91 MiB/s (3.060 s)
+Sequential read: median 5.431 ms, p95 9.428 ms
+Random 4 KiB read: median 1.172 ms, p95 1.750 ms
+Metadata stat: median 10.858 ms, p95 13.723 ms
+Four concurrent random reads: 6.44 MiB/s (0.310 s)
+Four concurrent random reads: median 1.908 ms, p95 4.852 ms
+rep=2
+Sequential write: 9.02 MiB/s (7.099 s)
+Sequential write: median 12.538 ms, p95 20.833 ms
+fsync: 225.866 ms
+Sequential read: 21.26 MiB/s (3.011 s)
+Sequential read: median 5.329 ms, p95 9.393 ms
+Random 4 KiB read: median 1.040 ms, p95 1.741 ms
+Metadata stat: median 10.637 ms, p95 12.510 ms
+Four concurrent random reads: 6.87 MiB/s (0.291 s)
+Four concurrent random reads: median 1.738 ms, p95 4.713 ms
+rep=3
+Sequential write: 9.43 MiB/s (6.789 s)
+Sequential write: median 12.092 ms, p95 19.857 ms
+fsync: 226.841 ms
+Sequential read: 21.27 MiB/s (3.009 s)
+Sequential read: median 5.316 ms, p95 9.255 ms
+Random 4 KiB read: median 1.111 ms, p95 1.741 ms
+Metadata stat: median 10.984 ms, p95 13.358 ms
+Four concurrent random reads: 5.85 MiB/s (0.342 s)
+Four concurrent random reads: median 1.919 ms, p95 5.012 ms
+rep=4
+Sequential write: 9.00 MiB/s (7.112 s)
+Sequential write: median 12.381 ms, p95 20.321 ms
+fsync: 220.235 ms
+Sequential read: 21.37 MiB/s (2.995 s)
+Sequential read: median 5.351 ms, p95 9.258 ms
+Random 4 KiB read: median 1.188 ms, p95 1.565 ms
+Metadata stat: median 10.844 ms, p95 12.996 ms
+Four concurrent random reads: 5.77 MiB/s (0.346 s)
+Four concurrent random reads: median 2.035 ms, p95 4.851 ms
+rep=5
+Sequential write: 9.07 MiB/s (7.059 s)
+Sequential write: median 12.244 ms, p95 20.330 ms
+fsync: 230.255 ms
+Sequential read: 21.48 MiB/s (2.980 s)
+Sequential read: median 5.306 ms, p95 8.922 ms
+Random 4 KiB read: median 0.993 ms, p95 1.597 ms
+Metadata stat: median 10.703 ms, p95 13.962 ms
+Four concurrent random reads: 5.80 MiB/s (0.345 s)
+Four concurrent random reads: median 1.980 ms, p95 5.056 ms

@@ -291,3 +291,49 @@ The AOA identity version string and initial PlugFS protocol version are `1`. Fut
 ## Implementation notes
 
 The decision on v1 retirement remains open. Shared vectors and malformed-message tests cover the defined v2 envelope and control messages. The responder processes up to four ordinary requests concurrently and serializes frames through a bounded writer queue. With a negotiated window of at least two, READ and WRITE together can occupy at most the window minus one, leaving a slot for metadata. A one-slot peer remains supported.
+
+## Debug AOA throughput benchmark
+
+`plugfs raw-bench` selects AOA accessory version string `bench` at
+enumeration. The Android debug build accepts this version through the
+normal accessory permission and foreground service flow. The release
+build rejects it. The benchmark opens no storage session and shares no
+filesystem data. V1 and v2 wire messages are unchanged.
+
+Each trial starts with one short OUT transfer. Its 16 bytes are ASCII
+`PFB1`, upload MiB (u32 big-endian), download MiB (u32 big-endian), and
+Android write chunk size (u32 big-endian). Each direction permits 0 to
+1024 MiB and the chunk size is 1 to 16,384 bytes. The device replies with
+a short `PFB1` IN transfer, then each nonempty direction streams its
+specified byte count independently. The host can vary its USB submit
+size independently of the Android write chunk.
+
+The integrity pattern repeats every 16 KiB except for its first four
+bytes, which hold the zero-based block index (u32 little-endian). In each
+block, byte offset `i` after that index has value
+`(13*i + 31*(i >> 8) + salt) & 255`. Salt is 0 for upload and 73 for
+download. Receivers verify the complete stream across transfer
+boundaries. After reading all requested download bytes and writing all
+upload bytes, the host sends a one-byte OUT token with value 1. The
+device replies only after verifying the upload and finishing its writes.
+The result is `PFB1` followed by reader and writer thread CPU time in
+nanoseconds, both u64 big-endian. A command with all three fields zero
+gets a final `PFB1` and closes the session without a data phase. The
+host skips zero-length IN completions while waiting for nonempty data.
+Malformed control, corruption, disconnect or a timed-out bulk request
+ends the failed run. Re-enumerate to start a new benchmark session.
+
+The asynchronous option queues bounded, reusable libusb transfers on one
+endpoint. Upload uses exactly 16 KiB per queued transfer; download verifies
+any fragment size. The result exchange starts after every OUT transfer
+has completed or after the host cancels and drains remaining IN requests.
+Full duplex uses independent blocking calls.
+
+A second debug accessory version string, `bench-v2`, uses the ordinary
+v2 frame codec, HELLO, admission queue, reply writer and GOODBYE. It offers
+no storage capabilities. In this accessory mode only, opcode `0x60`
+echoes the exact request body with the matching request ID and opcode.
+`plugfs framed-bench` varies the HELLO frame and window offers and validates
+every echo. Its reported throughput is payload MiB/s **per direction**,
+including the application request/reply dependency. The release build
+rejects this accessory identity.

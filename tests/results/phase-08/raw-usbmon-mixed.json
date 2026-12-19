@@ -1,0 +1,34 @@
+{
+  "Bo:1:014:1": {
+    "span_us": 11996562,
+    "host_queue_empty_us": 172815,
+    "successful_completions": 7120,
+    "bytes": 116588578,
+    "zero_completions": 0,
+    "max_pending": 1
+  },
+  "Bi:1:014:2": {
+    "span_us": 4275320,
+    "host_queue_empty_us": 592,
+    "successful_completions": 34,
+    "bytes": 6366,
+    "zero_completions": 0,
+    "max_pending": 1
+  },
+  "Bo:1:014:2": {
+    "span_us": 4274923,
+    "host_queue_empty_us": 4274501,
+    "successful_completions": 19,
+    "bytes": 510,
+    "zero_completions": 0,
+    "max_pending": 1
+  },
+  "Bi:1:014:1": {
+    "span_us": 6875869,
+    "host_queue_empty_us": 6875030,
+    "successful_completions": 4,
+    "bytes": 48,
+    "zero_completions": 0,
+    "max_pending": 1
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "Bo:1:016:1": {
+    "span_us": 7994179,
+    "host_queue_empty_us": 161601,
+    "successful_completions": 1416,
+    "bytes": 92798976,
+    "zero_completions": 0,
+    "max_pending": 1
+  }
+}

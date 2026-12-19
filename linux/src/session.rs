@@ -71,20 +71,21 @@ pub fn upload_chunk_size(remaining: u64) -> usize {
 
 /// Verify the negotiated control messages, failing closed on a v1 echo or invalid response.
 pub fn negotiate_v2<T: SessionTransport>(transport: &mut T) -> io::Result<crate::protocol::Hello> {
-    negotiate_v2_with(transport, 0, crate::protocol::MAX_V2_FRAME as u32)
+    negotiate_v2_with(transport, 0, crate::protocol::MAX_V2_FRAME as u32, 4)
 }
 
 pub fn negotiate_v2_with<T: SessionTransport>(
     transport: &mut T,
     capabilities: u32,
     max_frame: u32,
+    max_outstanding: u32,
 ) -> io::Result<crate::protocol::Hello> {
     use crate::protocol::{Hello, V2Message, decode_v2, encode_v2};
     let offer = Hello {
         min_minor: 0,
         max_minor: 0,
         max_frame,
-        max_outstanding: 4,
+        max_outstanding,
         capabilities,
     };
     let hello = V2Message {

@@ -165,14 +165,29 @@ See the [write protocol](protocol/PROTOCOL.md#writable-storage-operations) and
 - [x] Benchmark transfer sizes; reuse buffers and minimize copies, allocations and per-chunk logging.
 - [x] Evaluate asynchronous libusb transfers and rusb limitations; pipeline transfers where supported.
 - [x] Validate physical AOA read/write boundaries and optimize Android stream processing.
-- [ ] Measure negotiated USB speed, sequential throughput, random-read and metadata latency, concurrent I/O, CPU, memory and battery.
-- [ ] Compare devices, cables and representative MTP workloads.
+- [x] Measure USB link speed, sequential throughput, random-read and metadata latency, concurrent I/O, CPU and memory on the Moto g84 5G.
+- [ ] Measure energy use during idle and sustained transfers.
+- [ ] Repeat the measurements across additional phones and cables.
 
-See the [hardware results and transfer design](docs/usb-performance.md). Battery testing and the broader device, cable and MTP comparison remain open.
+See the [Phase 07 hardware results and transfer design](docs/usb-performance.md). Phase 08 extends the MTP comparison and tests asynchronous USB queue depths on the Moto.
 
 **Acceptance:** Performance settings are justified by real hardware measurements, not simulator throughput.
 
-## Phase 08 — Caching and consistency
+## Phase 08 — Performance engineering and MTP comparison
+
+- [x] Measure verified raw AOA upload, download and full duplex, including sustained 1 GiB transfers in each direction.
+- [x] Compare blocking I/O with libusb queue depths 1, 2, 4, 8 and 16. Four queued IN transfers reached the observed read plateau. Queued OUT transfers produced no repeatable throughput gain.
+- [x] Measure framed v2 without storage, direct v2 against private and SAF storage, full FUSE, and fresh GIO MTP on the Moto g84 5G.
+- [x] Implement and verify opt-in bounded read pipelining with `mount --pipeline-reads`.
+- [x] Verify physical disconnect and recovery, emulator SAF revocation and interrupted-upload cleanup, and private-workspace filesystem semantics.
+- [ ] Test a negotiated continuous transfer path with bounded buffering, cancellation, and in-order write acknowledgement. Validate throughput, partial I/O, fsync and disconnect behavior before enabling it by default.
+- [ ] Profile Android scheduling and SAF provider calls, isolate the cause of Phase 07 run-to-run variation, and repeat large comparisons with controlled cache and durability conditions.
+
+Five verified 64 MiB trials put private FUSE at **9.02 MiB/s write and 21.27 MiB/s read** with read pipelining, versus **30.87 MiB/s write and 34.11 MiB/s read** for GIO MTP in Downloads. The 1 GiB raw AOA trials reached **10.84 MiB/s write and 42.83 MiB/s read**. These measurements establish read headroom and an observed queue-depth plateau on this phone. A hard AOA throughput limit remains unverified. See the [Phase 08 report and reproduction commands](docs/phase-08-performance-engineering.md).
+
+**Acceptance:** Establish layer-by-layer bottlenecks, then reach 15 MiB/s mounted write and 20 MiB/s mounted read. Use fresh MTP measurements for the parity and 10%-above-MTP targets. The mounted read threshold is met. The write and MTP targets remain open.
+
+## Phase 09 — Caching and consistency
 
 - [ ] Integrate Linux page cache, metadata and directory caches, and read-ahead.
 - [ ] Define cache limits, expiration and consistency guarantees.
@@ -182,7 +197,7 @@ See the [hardware results and transfer design](docs/usb-performance.md). Battery
 
 **Acceptance:** Responsive browsing without silent consistency failures.
 
-## Phase 09 — Plug-and-play
+## Phase 10 — Plug-and-play
 
 - [ ] Implement event-driven discovery, user daemon, automatic AOA negotiation, mount and unmount.
 - [ ] Improve udev permissions; normal operation must not require root.
@@ -193,7 +208,7 @@ See the [hardware results and transfer design](docs/usb-performance.md). Battery
 
 **Acceptance:** Connecting an authorized phone makes storage available automatically.
 
-## Phase 10 — Production hardening
+## Phase 11 — Production hardening
 
 - [ ] Audit host authorization, authentication/encryption requirements, storage boundaries and protocol validation.
 - [ ] Audit resource limits, dependencies and licenses; verify debug TCP is excluded from release.
@@ -204,7 +219,7 @@ See the [hardware results and transfer design](docs/usb-performance.md). Battery
 
 **Acceptance:** Malformed requests, storage failures and disconnects are handled safely.
 
-## Phase 11 — Release
+## Phase 12 — Release
 
 - [ ] Complete Arch Linux packaging, user service and udev installation.
 - [ ] Prepare signed Android builds and release artifacts.
@@ -243,8 +258,9 @@ tests/simulator-e2e.sh emulator-5554
 | FUSE library | 05 — fuser |
 | Write durability | 06 — descriptor fsync for file data and metadata |
 | Optimal USB transfer sizes | 07 |
-| Cache consistency | 08 |
-| Automatic mount policy | 09 |
+| Continuous transfer protocol and sustained MTP parity | 08 |
+| Cache consistency | 09 |
+| Automatic mount policy | 10 |
 
 ## Phase 01 decision: remote filesystem protocol
 
@@ -260,7 +276,7 @@ tests/simulator-e2e.sh emulator-5554
 
 PlugFS controls both endpoints and uses an already negotiated AOA bulk stream; it does not need to interoperate with generic network file servers. Its Linux side ultimately needs FUSE semantics, but the Android side is not a POSIX filesystem: the current implementation uses MediaStore only to create a pending Downloads item and publish it after upload. Android's Storage Access Framework grants user-selected document/tree access through `content://` providers, whose hierarchy and capabilities belong to each provider; a descriptor can be seekable or pipe-like and provider metadata is not a promise of POSIX inode, mode, ownership, atomic rename, locking or durability semantics. A protocol that advertises every 9P or SFTP operation would therefore misrepresent backend behavior. A custom protocol can explicitly negotiate the subset available and return unsupported or provider errors without inventing filesystem guarantees.
 
-9P2000.L remains the strongest alternative if later implementation evidence shows that broad standard Linux client interoperability outweighs protocol/backend impedance. SFTP is better suited to portable file transfer and administration than to the primary FUSE RPC contract. The custom choice carries the largest long-term compatibility and security burden; keep it small, versioned, bounded, and tested against Linux FUSE operations. Do not copy 9P/SFTP wire formats piecemeal or add custom cryptography. AOA permission/physical access is not equivalent to end-to-end cryptographic authentication; host authorization is required in Phase 04, and authentication and encryption requirements are audited in Phase 10.
+9P2000.L remains the strongest alternative if later implementation evidence shows that broad standard Linux client interoperability outweighs protocol/backend impedance. SFTP is better suited to portable file transfer and administration than to the primary FUSE RPC contract. The custom choice carries the largest long-term compatibility and security burden; keep it small, versioned, bounded, and tested against Linux FUSE operations. Do not copy 9P/SFTP wire formats piecemeal or add custom cryptography. AOA permission/physical access is not equivalent to end-to-end cryptographic authentication; host authorization is required in Phase 04, and authentication and encryption requirements are audited in Phase 11.
 
 ### Scope boundary
 
@@ -290,4 +306,4 @@ Accessing Android storage feels like connecting an external drive, within Androi
 
 ## Review limitations
 
-Repository source and documentation were reviewed; tests were not independently executed. The phase 00 physical USB baseline is recorded in [tests/results/usb-benchmark-moto-g84.txt](tests/results/usb-benchmark-moto-g84.txt). The roadmap is a proposed implementation sequence, not a finalized protocol specification.
+The [Phase 00 physical USB baseline](tests/results/usb-benchmark-moto-g84.txt) and the [Phase 08 performance report](docs/phase-08-performance-engineering.md) record the tested hardware, procedures and results. The Phase 08 measurements cover one phone and USB setup. Broader hardware validation remains open.

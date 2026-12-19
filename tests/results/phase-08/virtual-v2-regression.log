@@ -1,0 +1,5 @@
+2026-12-19T07:54:29.131288Z  INFO Claimed AOA bulk interface interface=0 input_endpoint=0x81 output_endpoint=0x02
+2026-12-19T07:54:29.131313Z  INFO Negotiated USB link speed=High
+2026-12-19T07:54:29.152139Z  INFO Negotiated v2 limits frame=16379 outstanding=4
+V2 HELLO, pipelined requests, CANCEL and GOODBYE successful
+v2 simulator integration passed for emulator-5554
