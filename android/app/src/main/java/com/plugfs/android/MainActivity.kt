@@ -15,7 +15,8 @@ class MainActivity : Activity() {
         if (BuildConfig.DEBUG && (intent?.action == Intent.ACTION_MAIN ||
                 (intent?.action == Intent.ACTION_VIEW && intent?.data?.scheme == "plugfs-debug" && intent?.data?.host in setOf("v1", "v2")))) {
             val version = if (intent?.data?.host == "v2") "2" else "1"
-            sendBroadcast(Intent(PlugFSService.ACTION_DEBUG_TCP).setPackage(packageName).putExtra("protocolVersion", version))
+            sendBroadcast(Intent(PlugFSService.ACTION_DEBUG_TCP).setPackage(packageName).putExtra("protocolVersion", version)
+                .putExtra("adbSocket", version == "2" && intent.getBooleanExtra("adbSocket", false)))
             Handler(Looper.getMainLooper()).postDelayed({ finish() }, 1000)
             return
         }

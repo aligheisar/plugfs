@@ -29,7 +29,7 @@ class PlugFSService : Service() {
     @Volatile private var running = false
     private var worker: Thread? = null
     @Volatile private var descriptor: ParcelFileDescriptor? = null
-    @Volatile private var debugSocket: java.net.Socket? = null
+    @Volatile private var debugSocket: java.io.Closeable? = null
     private val handler = Handler(Looper.getMainLooper())
     private var storageConnection: StorageAccess.Connection? = null
     private var activeAccessory: UsbAccessory? = null
@@ -49,7 +49,7 @@ class PlugFSService : Service() {
         startForeground(NOTIFICATION_ID, notification("Connecting"))
         if (intent?.action == ACTION_DISCONNECT) { disconnect(); return START_NOT_STICKY }
         if (intent?.action == ACTION_DEBUG_TCP) {
-            if (BuildConfig.DEBUG) startDebugTcpClient(intent.getStringExtra("protocolVersion") ?: "1")
+            if (BuildConfig.DEBUG) startDebugClient(intent.getStringExtra("protocolVersion") ?: "1", intent.getBooleanExtra("adbSocket", false))
             else stopIfIdle(startId)
             return START_NOT_STICKY
         }
@@ -129,24 +129,24 @@ class PlugFSService : Service() {
             else -> throw IOException("Unsupported accessory protocol version")
         }
 
-    /** Debug-only local emulator bridge. Linux forwards simulator TCP port 45831 here. */
+    /** Debug-only simulator or ADB reverse bridge. */
     @android.annotation.SuppressLint("NewApi")
-    private fun startDebugTcpClient(version: String) {
+    private fun startDebugClient(version: String, adbSocket: Boolean) {
         if (!BuildConfig.DEBUG || worker?.isAlive == true) return
         running = true
-        updateNotification("Connecting to simulator")
+        updateNotification("Connecting to debug bridge")
         val connection = if (version == "2") StorageAccess.begin() else null
         storageConnection = connection
         worker = thread(name = "plugfs-debug-tcp") {
-            var socket: java.net.Socket? = null
+            var socket: java.io.Closeable? = null
             try {
-                socket = DebugTransport.open()
+                val connected = DebugTransport.open(adbSocket)
+                socket = connected.socket
                 debugSocket = socket
-                val connected = socket
-                Log.i(TAG, "Debug simulator TCP connected")
-                processStream(connected.getInputStream(), connected.getOutputStream(), version, connection)
+                Log.i(TAG, if (adbSocket) "ADB bridge connected" else "Debug simulator TCP connected")
+                processStream(connected.input, connected.output, version, connection)
             } catch (error: IOException) {
-                Log.i(TAG, "Debug simulator TCP closed", error)
+                Log.i(TAG, "Debug bridge closed", error)
             } finally {
                 runCatching { socket?.close() }
                 if (debugSocket === socket) debugSocket = null

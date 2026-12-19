@@ -181,11 +181,31 @@ See the [Phase 07 hardware results and transfer design](docs/usb-performance.md)
 - [x] Implement and verify opt-in bounded read pipelining with `mount --pipeline-reads`.
 - [x] Verify physical disconnect and recovery, emulator SAF revocation and interrupted-upload cleanup, and private-workspace filesystem semantics.
 - [ ] Test a negotiated continuous transfer path with bounded buffering, cancellation, and in-order write acknowledgement. Validate throughput, partial I/O, fsync and disconnect behavior before enabling it by default.
-- [ ] Profile Android scheduling and SAF provider calls, isolate the cause of Phase 07 run-to-run variation, and repeat large comparisons with controlled cache and durability conditions.
+- [ ] Profile Android scheduling, isolate the cause of Phase 07 run-to-run variation, and repeat large comparisons with controlled cache and durability conditions.
 
 Five verified 64 MiB trials put private FUSE at **9.02 MiB/s write and 21.27 MiB/s read** with read pipelining, versus **30.87 MiB/s write and 34.11 MiB/s read** for GIO MTP in Downloads. The 1 GiB raw AOA trials reached **10.84 MiB/s write and 42.83 MiB/s read**. These measurements establish read headroom and an observed queue-depth plateau on this phone. A hard AOA throughput limit remains unverified. See the [Phase 08 report and reproduction commands](docs/phase-08-performance-engineering.md).
 
-**Acceptance:** Establish layer-by-layer bottlenecks, then reach 15 MiB/s mounted write and 20 MiB/s mounted read. Use fresh MTP measurements for the parity and 10%-above-MTP targets. The mounted read threshold is met. The write and MTP targets remain open.
+**Acceptance:** Establish layer-by-layer bottlenecks, then reach 15 MiB/s mounted write and 20 MiB/s mounted read. Use fresh MTP measurements for the parity and 10%-above-MTP targets. Phase 08 met the read threshold. Phase 08.1 met both mounted thresholds on the Moto g84. MTP parity and the 10% stretch target remain open.
+
+## Phase 08.1 — USB performance optimization
+
+- [x] Negotiate v2 frames large enough for a 128 KiB write while preserving compatibility with smaller frame limits.
+- [x] Profile SAF provider calls and reuse authorized file descriptors for positioned reads. Recheck connection approval and the persisted grant before and after I/O.
+- [x] Compare AOA and a developer-only ADB bridge using the same v2 filesystem core. Keep AOA as the default.
+- [ ] Benchmark USB networking (NCM) on an isolated link using the same workload.
+- [ ] Verify sustained MTP parity in both directions across phones, with controlled cache and durability conditions.
+
+Five verified 64 MiB trials in the same Moto g84 folder gave these median rates with 128 KiB application calls on PlugFS. FUSE fsync was timed separately.
+
+| Path | Write MiB/s | Read MiB/s |
+|---|---:|---:|
+| PlugFS over AOA | 15.26 | 20.15 |
+| PlugFS over ADB | 14.55 | 14.89 |
+| Native MTP via GIO | 30.27 | 34.80 |
+
+With 1 MiB calls and read pipelining, AOA reached 26.32 MiB/s read across three trials. See the [Phase 08.1 report](docs/phase-08.1-performance.md) and [trial logs](tests/results/phase-08.1/).
+
+**Acceptance remains open.** Match or exceed native MTP reads and writes on the same phone, cable and folder without requiring root or USB debugging. Preserve data integrity, cancellation and disconnect recovery.
 
 ## Phase 09 — Caching and consistency
 
@@ -258,7 +278,7 @@ tests/simulator-e2e.sh emulator-5554
 | FUSE library | 05 — fuser |
 | Write durability | 06 — descriptor fsync for file data and metadata |
 | Optimal USB transfer sizes | 07 |
-| Continuous transfer protocol and sustained MTP parity | 08 |
+| Continuous transfer protocol and sustained MTP parity | 08, 08.1 |
 | Cache consistency | 09 |
 | Automatic mount policy | 10 |
 

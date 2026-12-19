@@ -1,3 +1,4 @@
+use crate::transport::BatchTransport;
 use rusb::{DeviceHandle, GlobalContext};
 use std::{
     io,
@@ -315,7 +316,7 @@ pub fn framed(
     let capacity = limits.max_frame as usize - V2_HEADER_LEN;
     let length = mib as usize * MIB;
     let mut next = 2u64;
-    let expected = pattern(false);
+    let expected = pattern(false).repeat(capacity.div_ceil(BLOCK));
     for rep in 1..=repeats {
         let start = Instant::now();
         let usage = host_usage()?;

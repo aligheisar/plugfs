@@ -113,7 +113,8 @@ internal class StorageSession(
         val opened = synchronized(this) {
             handles[handle] ?: throw StorageFailure(9, "Invalid file handle")
         }
-        if (!tree.nativeNamespace) tree.stat(opened.key)
+        // As with WRITE, use only the descriptor authorized at OPEN. access()
+        // rechecks the connection and persisted grant on every operation.
         (opened.stream as? WritableFile)?.let { return@access it.read(offset, count) }
         val stream = opened.stream as? FileInputStream ?: throw StorageFailure(7, "File is not seekable")
         val buffer = ByteBuffer.allocate(count)
@@ -122,7 +123,7 @@ internal class StorageSession(
             if (offset > Long.MAX_VALUE - position) break
             if (stream.channel.read(buffer, offset + position) <= 0) break
         }
-        buffer.array().copyOf(buffer.position())
+        if (buffer.hasRemaining()) buffer.array().copyOf(buffer.position()) else buffer.array()
     }
 
     @Synchronized

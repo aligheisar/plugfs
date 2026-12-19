@@ -1,0 +1,9 @@
+Sequential write: 14.91 MiB/s (0.268 s)
+Sequential write: median 7.871 ms, p95 11.502 ms
+fsync: 59.817 ms
+Sequential read: 21.43 MiB/s (0.187 s)
+Sequential read: median 5.608 ms, p95 7.727 ms
+Random 4 KiB read: median 4.028 ms, p95 5.231 ms
+Metadata stat: median 48.870 ms, p95 68.499 ms
+Four concurrent random reads: 2.41 MiB/s (0.829 s)
+Four concurrent random reads: median 5.817 ms, p95 11.664 ms

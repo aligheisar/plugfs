@@ -25,8 +25,8 @@ use vusb::{
 const AOA_VENDOR: u16 = 0x18d1;
 const AOA_PID: u16 = 0x2d00;
 const TCP_PORT: u16 = 45831;
-const MAX_QUEUED: usize = 16 * 1024;
-const MAX_FRAME: usize = MAX_QUEUED - 5;
+const MAX_FRAME: usize = 128 * 1024 + 40;
+const MAX_QUEUED: usize = MAX_FRAME + 4;
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn request_stop(_: libc::c_int) {
@@ -593,15 +593,20 @@ mod tests {
         assert_eq!(validate_frame_prefix(&[]), None);
         assert_eq!(validate_frame_prefix(&[0, 0, 0]), None);
         assert_eq!(validate_frame_prefix(&[0, 0, 0, 0]), None);
-        assert_eq!(validate_frame_prefix(&[0, 0, 0x3f, 0xfc]), None);
+        assert_eq!(
+            validate_frame_prefix(&(MAX_FRAME as u32 + 1).to_be_bytes()),
+            None
+        );
         assert_eq!(validate_frame_prefix(&[0, 0, 0, 1]), Some(5));
         assert_eq!(validate_frame_prefix(&[0, 0, 0x10, 0]), Some(4100));
     }
 
     #[test]
     fn queues_are_bounded_by_protocol_frame_size() {
-        assert_eq!(MAX_QUEUED, 16 * 1024);
-        assert_eq!(MAX_QUEUED - 2048, 14 * 1024);
+        assert_eq!(
+            validate_frame_prefix(&(MAX_FRAME as u32).to_be_bytes()),
+            Some(MAX_QUEUED)
+        );
     }
 
     #[test]

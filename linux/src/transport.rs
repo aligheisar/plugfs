@@ -1,4 +1,4 @@
-//! USB bulk transport adapter. Protocol framing stays in `protocol`.
+//! USB bulk and developer loopback transport adapters. Protocol framing stays in `protocol`.
 
 use crate::protocol;
 use rusb::{DeviceHandle, GlobalContext};
@@ -6,6 +6,14 @@ use std::{
     io,
     time::{Duration, Instant},
 };
+
+pub trait BatchTransport: crate::session::SessionTransport + Send {
+    fn exchange_batch(
+        &mut self,
+        requests: &[Vec<u8>],
+        on_reply: impl FnMut(Vec<u8>) -> io::Result<()> + Send,
+    ) -> io::Result<()>;
+}
 
 pub struct BulkTransport<'a> {
     reader: BulkReader<'a>,
@@ -53,8 +61,19 @@ impl<'a> BulkTransport<'a> {
         }
     }
 
+    pub fn send_frame(&mut self, payload: &[u8]) -> io::Result<()> {
+        self.writer
+            .send_until(payload, Instant::now() + Duration::from_secs(5))
+    }
+
+    pub fn receive_frame(&mut self) -> io::Result<Vec<u8>> {
+        self.reader.receive_frame()
+    }
+}
+
+impl BatchTransport for BulkTransport<'_> {
     /// One reader and one writer operate independently on distinct endpoints.
-    pub fn exchange_batch(
+    fn exchange_batch(
         &mut self,
         requests: &[Vec<u8>],
         mut on_reply: impl FnMut(Vec<u8>) -> io::Result<()> + Send,
@@ -68,15 +87,6 @@ impl<'a> BulkTransport<'a> {
             || reader.receive_until(deadline),
             &mut on_reply,
         )
-    }
-
-    pub fn send_frame(&mut self, payload: &[u8]) -> io::Result<()> {
-        self.writer
-            .send_until(payload, Instant::now() + Duration::from_secs(5))
-    }
-
-    pub fn receive_frame(&mut self) -> io::Result<Vec<u8>> {
-        self.reader.receive_frame()
     }
 }
 
@@ -243,6 +253,23 @@ impl crate::session::SessionTransport for BulkTransport<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negotiated_record_spans_multiple_usb_reads() {
+        let size = protocol::MAX_V2_FRAME;
+        let payload = (0..size).map(|i| i as u8).collect::<Vec<_>>();
+        let mut bytes = (size as u32).to_be_bytes().to_vec();
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&[0, 0, 0, 1, 42]);
+        let mut source = bytes.as_slice();
+        let mut pending = Vec::new();
+        let actual = read_frame_into(&mut pending, &mut [0; 16384], size, |buf| {
+            io::Read::read(&mut source, buf)
+        })
+        .unwrap();
+        assert_eq!(actual, payload);
+        assert_eq!(pending, [0, 0, 0, 1, 42]);
+    }
 
     #[test]
     fn expired_deadline_never_becomes_an_infinite_usb_timeout() {

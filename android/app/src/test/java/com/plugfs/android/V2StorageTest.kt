@@ -76,6 +76,36 @@ class V2StorageTest {
     }
 
     @Test
+    fun positionedReadUsesOpenDescriptorAndRechecksGrantAfterIo() {
+        val bytes = ByteArray(128 * 1024) { it.toByte() }
+        val file = Files.createTempFile("plugfs-large", ".bin").toFile()
+        try {
+            file.writeBytes(bytes)
+            var checksUntilRevocation = Int.MAX_VALUE
+            var opened = false
+            val tree = object : TestTree(listOf(StorageEntry("file", "fixture", false, bytes.size.toLong(), null))) {
+                override fun checkGrant() {
+                    if (--checksUntilRevocation == 0) throw SecurityException()
+                }
+                override fun stat(key: String): StorageEntry {
+                    check(!opened)
+                    return super.stat(key)
+                }
+                override fun openRandom(key: String) = FileInputStream(file).also { opened = true }
+            }
+            StorageSession(tree) { true }.use { session ->
+                val handle = session.open(session.lookup(1, "fixture").id, random = true)
+                assertArrayEquals(bytes, session.readAt(handle, 0, bytes.size))
+                checksUntilRevocation = 2
+                org.junit.Assert.assertThrows(SecurityException::class.java) { session.readAt(handle, 0, bytes.size) }
+                org.junit.Assert.assertThrows(SecurityException::class.java) { session.readAt(handle, 0, 1) }
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun writeReportsShortIoAndNoSpaceWithoutRepeatingTheOperation() {
         var attempts = 0
         var writeGrant = true
