@@ -95,6 +95,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mount", type=Path)
     parser.add_argument("--mib", type=int, default=16, choices=range(1, 257), metavar="1..256")
+    parser.add_argument("--block-kib", type=int, choices=(16, 128, 512, 1024), default=128)
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument("--small-files", action="store_true", help="copy 32 files of 64 KiB")
     workload.add_argument("--mixed", action="store_true", help="overlap upload, download and stat")
@@ -105,7 +106,7 @@ def main():
     if args.small_files:
         small_files(args.mount)
         return
-    block = 128 * 1024
+    block = args.block_kib * 1024
     rng = random.Random(7)
     data = rng.randbytes(args.mib * 2**20)
     offsets = [rng.randrange(len(data) - 4096) for _ in range(512)]

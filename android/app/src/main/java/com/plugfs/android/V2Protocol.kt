@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets
 /** Payload codec for the draft v2 envelope. Transport framing and session negotiation remain separate. */
 internal object V2Protocol {
     const val HEADER_SIZE = 20
-    const val MAX_FRAME_SIZE = 16 * 1024 - 5
+    const val MAX_FRAME_SIZE = 128 * 1024 + 40
     const val MAX_ERROR_MESSAGE_BYTES = 256
     private val MAGIC = byteArrayOf(0x50, 0x46, 0x53, 0x32)
 

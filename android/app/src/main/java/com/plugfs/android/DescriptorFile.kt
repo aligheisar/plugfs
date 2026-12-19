@@ -19,7 +19,8 @@ internal class DescriptorFile(private val descriptor: ParcelFileDescriptor) : Wr
 
     override fun read(offset: Long, count: Int): ByteArray = syscall {
         val data = ByteArray(count)
-        data.copyOf(Os.pread(fd, data, 0, count, offset))
+        val length = Os.pread(fd, data, 0, count, offset)
+        if (length == count) data else data.copyOf(length)
     }
 
     override fun write(offset: Long, data: ByteArray, append: Boolean): Int = syscall {

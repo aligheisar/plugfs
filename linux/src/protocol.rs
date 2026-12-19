@@ -3,7 +3,7 @@
 use std::io;
 
 pub const MAX_FRAME: usize = 4096;
-pub const MAX_V2_FRAME: usize = 16 * 1024 - 5;
+pub const MAX_V2_FRAME: usize = 128 * 1024 + 40;
 pub const V2_HEADER_LEN: usize = 20;
 pub const V2_MAJOR: u8 = 2;
 pub const V2_MINOR: u8 = 0;

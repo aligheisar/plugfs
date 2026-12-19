@@ -1,7 +1,7 @@
 use crate::{
     protocol::{Hello, ProtocolError, V2_HEADER_LEN, V2Message, decode_v2, encode_v2},
     session,
-    transport::BulkTransport,
+    transport::BatchTransport,
 };
 use std::{
     io,
@@ -102,7 +102,7 @@ impl Client {
 }
 
 pub fn with_client<T>(
-    mut transport: BulkTransport<'_>,
+    mut transport: impl BatchTransport,
     write: bool,
     max_frame: u32,
     run: impl FnOnce(Client) -> io::Result<T>,
@@ -134,7 +134,7 @@ pub fn with_client<T>(
 }
 
 fn serve(
-    transport: &mut BulkTransport<'_>,
+    transport: &mut impl BatchTransport,
     limits: Hello,
     queue: Receiver<Request>,
 ) -> io::Result<()> {

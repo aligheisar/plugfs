@@ -1,0 +1,7 @@
+grant median_us=566 p95_us=1788
+writeGrant median_us=557 p95_us=1278
+stat median_us=16714 p95_us=25705
+child median_us=13548 p95_us=18705
+pread median_us=400 p95_us=708
+Profile complete
+

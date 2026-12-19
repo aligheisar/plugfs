@@ -1,4 +1,5 @@
 use clap::{CommandFactory, Parser, Subcommand};
+mod bridge;
 mod filesystem;
 mod mount;
 mod protocol;
@@ -23,7 +24,7 @@ const MANUFACTURER: &str = "PlugFS";
 const MODEL: &str = "PlugFS Host";
 
 use session::{finish_upload, send_upload, start_upload, verify_echo};
-use transport::BulkTransport;
+use transport::{BatchTransport, BulkTransport};
 
 #[derive(Parser)]
 #[command(name = "plugfs", version, about = "PlugFS USB accessory foundation")]
@@ -37,6 +38,9 @@ enum Command {
     /// Mount authorized Android storage in the foreground
     Mount {
         path: PathBuf,
+        /// Developer only: accept one loopback connection via adb reverse on port 45831
+        #[arg(long, conflicts_with = "device")]
+        debug_bridge: bool,
         /// Maximum v2 payload to offer, in bytes
         #[arg(long, default_value_t = protocol::MAX_V2_FRAME as u32, value_parser = clap::value_parser!(u32).range(554..=protocol::MAX_V2_FRAME as i64))]
         max_frame: u32,
@@ -124,11 +128,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(Command::Devices) => list_devices()?,
         Some(Command::Mount {
             path,
+            debug_bridge,
             device,
             write,
             max_frame,
             pipeline_reads,
-        }) => mount_storage(&path, device.as_deref(), write, max_frame, pipeline_reads)?,
+        }) => mount_storage(
+            &path,
+            debug_bridge,
+            device.as_deref(),
+            write,
+            max_frame,
+            pipeline_reads,
+        )?,
         Some(Command::Unmount { path }) => {
             let status = std::process::Command::new("fusermount3")
                 .arg("-u")
@@ -445,6 +457,7 @@ fn claim_bulk(handle: &DeviceHandle<GlobalContext>) -> Result<(u8, u8, u8, usize
 
 fn mount_storage(
     path: &Path,
+    debug_bridge: bool,
     selector: Option<&str>,
     write: bool,
     max_frame: u32,
@@ -453,6 +466,15 @@ fn mount_storage(
     let path = path.canonicalize()?;
     if !path.is_dir() {
         return Err("mount point must be a directory".into());
+    }
+    if debug_bridge {
+        let bridge = bridge::DebugBridge::accept()?;
+        return Ok(filesystem::with_client(
+            bridge,
+            write,
+            max_frame,
+            |client| mount::mount(client, &path, pipeline_reads),
+        )?);
     }
     with_storage(selector, write, max_frame, |client| {
         mount::mount(client, &path, pipeline_reads)

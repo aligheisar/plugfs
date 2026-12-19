@@ -9,7 +9,7 @@ import java.nio.ByteOrder
 /** Framed byte stream for both accessory USB and the debug bridge. */
 internal class FrameTransport(private val input: InputStream, private val output: OutputStream) {
     @Volatile private var frameLimit = ProtocolSession.MAX_FRAME_SIZE
-    private val outgoing = ByteBuffer.allocate(USB_BUFFER_SIZE).order(ByteOrder.BIG_ENDIAN)
+    private val outgoing = ByteBuffer.allocate(V2Protocol.MAX_FRAME_SIZE + HEADER_SIZE).order(ByteOrder.BIG_ENDIAN)
 
     fun setFrameLimit(limit: Int) {
         require(limit in 64..V2Protocol.MAX_FRAME_SIZE)

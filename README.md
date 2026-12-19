@@ -49,6 +49,8 @@ The mount uses the selected SAF folder and supports range reads on seekable
 files. Ownership and permissions are synthesized for the mounting user.
 Provider capacity is unavailable. Reopen a directory to refresh its listing.
 File reads use FUSE direct I/O so later reads go through Android access checks.
+An open file handle continues to refer to its original file after external
+renames or deletion. Use **End USB access** to revoke live handles.
 Memory mapping requires kernel support for FUSE direct-I/O mappings.
 After a USB disconnect, unmount and reconnect for a fresh session.
 
@@ -73,3 +75,12 @@ keep out of the workspace before clearing app data.
 
 See the [read-only mount verification guide](tests/README.md) for a terminal
 smoke test.
+
+
+## USB performance
+
+Both peers negotiate the v2 frame size automatically. Use a release Linux build
+and add `--pipeline-reads` for large sequential requests. The optional
+`mount --debug-bridge` comparison requires the debug APK and USB debugging.
+See the [Phase 8.1 report](docs/phase-08.1-performance.md) for measurements,
+setup, and limitations.

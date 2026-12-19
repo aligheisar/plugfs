@@ -14,7 +14,7 @@ defines framed `PING` echo and the narrow `PUT1` upload; see
 The simulated USB accessory is a v1 transport bridge, not a PlugFS protocol
 peer. Production Linux code negotiates AOA and uses the accessory bulk IN/OUT
 endpoints with the same v1 records as a physical phone: four-byte unsigned
-big-endian payload length followed by a nonempty payload of at most 16379 bytes.
+big-endian payload length followed by a nonempty payload of at most 131112 bytes.
 The bridge enforces this absolute ceiling. The endpoints enforce the 4096-byte
 v1 and pre-HELLO ceiling and the selected v2 limit.
 TCP read boundaries and USB transfer boundaries are independent; the bridge
@@ -59,8 +59,7 @@ new descriptors. No fork was needed. The simulator starts as a Samsung-like
 Android identity (`04e8:6860`), answers AOA requests 51/52/53, and comes back
 as `18d1:2d00` with a vendor-specific interface and bulk endpoints. Its bulk
 function waits for a debug TCP client; it never fabricates local echo replies.
-A disconnect clears queued and partial bridge data. USB records are buffered in fixed 16 KiB
-directions and passed over loopback TCP port 45831; USB OUT NAKs when the
+A disconnect clears queued and partial bridge data. USB records are buffered in bounded queues of 131116 bytes per direction and passed over loopback TCP port 45831; USB OUT NAKs when the
 bounded capacity is full. Build and run it with
 `vhci_hcd` loaded:
 

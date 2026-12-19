@@ -149,6 +149,12 @@ never advance a shared cursor visible to the client. Providers without
 seekable file descriptors return UNSUPPORTED_OPERATION on OPEN. Handle
 allocation and release cannot be cancelled once their worker starts.
 
+READ and WRITE operate on the descriptor authorized at open. An external
+rename or unlink can leave the original object accessible by that handle.
+Opening a replacement requires a fresh provider lookup. The connection and
+persisted read grant are checked before and after each operation, and writes
+also require the write grant. Ending access invalidates the session.
+
 ## Writable storage operations
 
 Capability bit 1 (mask `0x00000002`) requires bit 0 and a negotiated maximum
@@ -232,7 +238,11 @@ HELLO request and success response have the same fixed 16-byte body, with no tra
 
 The request advertises host limits and supported minor range; the response selects one version by setting both minor fields to the selected value, and supplies the effective limits and capability intersection. The server selects the highest common minor version; in this draft both ranges are `0..0`. HELLO headers use major 2 and minor 0; after HELLO all headers use the selected minor. Unknown capability bits in a request are ignored and cleared in the response; a response must not set an unoffered bit. Storage capabilities are defined above.
 
-Both advertised limits must be nonzero. The effective frame payload maximum is the minimum of the host advertisement and the responder’s local maximum (16379 bytes in current builds); it must be at least 64 bytes. The effective outstanding ordinary request limit is the minimum of both advertisements and 64; it must be at least one. The response carries these effective values. A host offering more than 4096 bytes remains compatible with responders that select 4096. These limits apply in both directions after HELLO and include the 20-byte message header but exclude the four-byte transport prefix. Check lengths before allocation, including integer overflow; a frame exceeding the applicable limit terminates the connection. The sender must not exceed the outstanding limit; CANCEL has one separate reserved slot, permitting at most one outstanding CANCEL even when ordinary slots are full. HELLO and GOODBYE are not ordinary requests. A receiver must bound queued data and execution to these limits, reject further ordinary requests with `RESOURCE_EXHAUSTED` when it can safely respond, and close if it cannot safely do so. At most 32 file and directory handles combined may be live per session; attempts to exceed this return `RESOURCE_EXHAUSTED`. The Android backend also caps live object IDs at 8192 per session, including root, and never reuses IDs. Error messages are limited to 256 UTF-8 bytes and must also fit the effective frame limit.
+Current builds support up to 131112 payload bytes, enough for a 128 KiB WRITE
+plus 40 bytes of headers. A logical frame can span multiple 16 KiB USB reads.
+Phase 8 peers select at most 16379 bytes.
+
+Both advertised limits must be nonzero. The effective frame payload maximum is the minimum of the host advertisement and the responder’s local maximum; it must be at least 64 bytes. The effective outstanding ordinary request limit is the minimum of both advertisements and 64; it must be at least one. The response carries these effective values. A host offering more than 4096 bytes remains compatible with responders that select 4096. These limits apply in both directions after HELLO and include the 20-byte message header but exclude the four-byte transport prefix. Check lengths before allocation, including integer overflow; a frame exceeding the applicable limit terminates the connection. The sender must not exceed the outstanding limit; CANCEL has one separate reserved slot, permitting at most one outstanding CANCEL even when ordinary slots are full. HELLO and GOODBYE are not ordinary requests. A receiver must bound queued data and execution to these limits, reject further ordinary requests with `RESOURCE_EXHAUSTED` when it can safely respond, and close if it cannot safely do so. At most 32 file and directory handles combined may be live per session; attempts to exceed this return `RESOURCE_EXHAUSTED`. The Android backend also caps live object IDs at 8192 per session, including root, and never reuses IDs. Error messages are limited to 256 UTF-8 bytes and must also fit the effective frame limit.
 
 Request IDs are nonzero and strictly increasing in request transmission order for the entire connection, including control requests; never reuse an ID even after completion. The host closes before exhausting IDs. Exactly one terminal response is sent per accepted request unless the transport fails. Responses may arrive out of order. An unknown response ID or duplicate response is a protocol failure and closes the session.
 

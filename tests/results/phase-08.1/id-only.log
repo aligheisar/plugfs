@@ -1,0 +1,25 @@
+Sequential write: 13.88 MiB/s (4.611 s)
+Sequential write: median 8.229 ms, p95 13.214 ms
+fsync: 238.622 ms
+Sequential read: 5.84 MiB/s (10.958 s)
+Sequential read: median 20.591 ms, p95 31.999 ms
+Sequential write: 14.80 MiB/s (4.325 s)
+Sequential write: median 8.099 ms, p95 11.295 ms
+fsync: 231.145 ms
+Sequential read: 5.69 MiB/s (11.245 s)
+Sequential read: median 21.419 ms, p95 32.479 ms
+Sequential write: 15.07 MiB/s (4.248 s)
+Sequential write: median 8.004 ms, p95 10.765 ms
+fsync: 278.484 ms
+Sequential read: 6.73 MiB/s (9.503 s)
+Sequential read: median 16.521 ms, p95 30.314 ms
+Sequential write: 16.65 MiB/s (3.844 s)
+Sequential write: median 7.296 ms, p95 9.666 ms
+fsync: 271.226 ms
+Sequential read: 6.62 MiB/s (9.668 s)
+Sequential read: median 17.445 ms, p95 29.661 ms
+Sequential write: 15.15 MiB/s (4.223 s)
+Sequential write: median 7.922 ms, p95 10.700 ms
+fsync: 278.908 ms
+Sequential read: 5.75 MiB/s (11.121 s)
+Sequential read: median 20.822 ms, p95 32.676 ms
