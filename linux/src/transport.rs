@@ -132,6 +132,11 @@ fn exchange_frames(
     mut read: impl FnMut() -> io::Result<Vec<u8>> + Send,
     mut on_reply: impl FnMut(Vec<u8>) -> io::Result<()> + Send,
 ) -> io::Result<()> {
+    if let [request] = requests {
+        send(request)?;
+        return on_reply(read()?);
+    }
+
     std::thread::scope(|scope| {
         let receive = scope.spawn(|| {
             for _ in requests {
@@ -147,7 +152,7 @@ fn exchange_frames(
     })
 }
 
-fn remaining(deadline: Instant) -> io::Result<Duration> {
+pub(crate) fn remaining(deadline: Instant) -> io::Result<Duration> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     // libusb interprets a zero millisecond timeout as an infinite wait.
     if remaining < Duration::from_millis(1) {
@@ -246,6 +251,18 @@ mod tests {
             remaining(expired).unwrap_err().kind(),
             io::ErrorKind::TimedOut
         );
+    }
+
+    #[test]
+    fn one_request_write_failure_returns_without_starting_a_read() {
+        let error = exchange_frames(
+            &[vec![1]],
+            |_| Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+            || panic!("read started despite the write failure"),
+            |_| panic!("unexpected reply"),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]

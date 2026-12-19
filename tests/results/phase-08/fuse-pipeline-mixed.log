@@ -1,0 +1,20 @@
+rep=1
+Mixed write: 7.03 MiB/s
+Mixed read: 12.50 MiB/s
+Mixed stat: median 16.425 ms, p95 25.548 ms
+rep=2
+Mixed write: 7.13 MiB/s
+Mixed read: 12.79 MiB/s
+Mixed stat: median 17.486 ms, p95 25.403 ms
+rep=3
+Mixed write: 7.43 MiB/s
+Mixed read: 12.65 MiB/s
+Mixed stat: median 16.759 ms, p95 26.915 ms
+rep=4
+Mixed write: 6.96 MiB/s
+Mixed read: 12.56 MiB/s
+Mixed stat: median 16.420 ms, p95 25.774 ms
+rep=5
+Mixed write: 6.97 MiB/s
+Mixed read: 12.38 MiB/s
+Mixed stat: median 16.727 ms, p95 25.788 ms

@@ -62,3 +62,13 @@ descendant, cross-directory moves, and nonrecursive directory removal.
 Run `python3 -u tests/usb-performance.py MOUNT` on an approved writable
 PlugFS workspace. See the [benchmark procedure and hardware results](../docs/usb-performance.md)
 for comparing negotiated payload sizes and collecting device measurements.
+
+Run [Phase 8's raw AOA, v2 storage and GIO MTP benchmarks](../docs/phase-08-performance-engineering.md)
+to compare the layers on the same hardware. The raw mode requires a
+debug APK and uses the accessory permission flow without a storage grant.
+
+For deterministic pending-upload cleanup coverage, run
+`python3 tests/debug-upload-interrupt.py emulator-5554` and open
+`plugfs-debug://v1` in the emulator Device panel. The test stops after
+sending a partial upload over the debug bridge and checks that MediaStore
+removed the pending entry.

@@ -1,0 +1,5 @@
+2026-12-19T07:40:28.787271Z  INFO AOA negotiation sent; waiting for USB re-enumeration
+2026-12-19T07:40:30.787420Z  INFO Claimed AOA bulk interface interface=0 input_endpoint=0x81 output_endpoint=0x01
+2026-12-19T07:40:30.787432Z  INFO Negotiated USB link speed=High
+2026-12-19T07:40:30.789590Z  INFO Negotiated v2 limits frame=16379 outstanding=4
+{"fsync_s":0.238772499,"mib":64,"read_mibs":0.644272230508101,"read_s":99.336890478,"rep":1,"write_mibs":3.371524179175628,"write_s":18.982512537}

@@ -68,6 +68,12 @@ pub struct Client {
 
 impl Client {
     pub fn call(&self, opcode: u8, body: Vec<u8>) -> Result<Vec<u8>, i32> {
+        self.submit(opcode, body)?
+            .recv()
+            .map_err(|_| libc::ENODEV)?
+    }
+
+    pub fn submit(&self, opcode: u8, body: Vec<u8>) -> Result<Receiver<Result<Vec<u8>, i32>>, i32> {
         if body.len() > self.max_read() {
             return Err(libc::EINVAL);
         }
@@ -79,7 +85,7 @@ impl Client {
                 reply,
             })
             .map_err(|_| libc::ENODEV)?;
-        result.recv().map_err(|_| libc::ENODEV)?
+        Ok(result)
     }
 
     pub fn max_read(&self) -> usize {
@@ -102,7 +108,7 @@ pub fn with_client<T>(
     run: impl FnOnce(Client) -> io::Result<T>,
 ) -> io::Result<T> {
     let required = CAP_READ_ONLY | if write { CAP_WRITE } else { 0 };
-    let limits = session::negotiate_v2_with(&mut transport, required, max_frame)?;
+    let limits = session::negotiate_v2_with(&mut transport, required, max_frame, 4)?;
     tracing::info!(
         frame = limits.max_frame,
         outstanding = limits.max_outstanding,

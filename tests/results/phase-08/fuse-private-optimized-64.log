@@ -1,0 +1,50 @@
+rep=1
+Sequential write: 7.86 MiB/s (8.146 s)
+Sequential write: median 14.597 ms, p95 24.630 ms
+fsync: 269.271 ms
+Sequential read: 8.23 MiB/s (7.779 s)
+Sequential read: median 14.459 ms, p95 22.010 ms
+Random 4 KiB read: median 1.451 ms, p95 1.842 ms
+Metadata stat: median 13.649 ms, p95 16.241 ms
+Four concurrent random reads: 6.72 MiB/s (0.298 s)
+Four concurrent random reads: median 1.924 ms, p95 5.547 ms
+rep=2
+Sequential write: 8.15 MiB/s (7.857 s)
+Sequential write: median 14.189 ms, p95 22.645 ms
+fsync: 224.316 ms
+Sequential read: 8.78 MiB/s (7.293 s)
+Sequential read: median 13.143 ms, p95 21.129 ms
+Random 4 KiB read: median 1.376 ms, p95 1.965 ms
+Metadata stat: median 9.399 ms, p95 15.287 ms
+Four concurrent random reads: 5.46 MiB/s (0.366 s)
+Four concurrent random reads: median 2.037 ms, p95 5.111 ms
+rep=3
+Sequential write: 8.79 MiB/s (7.283 s)
+Sequential write: median 12.927 ms, p95 21.568 ms
+fsync: 219.203 ms
+Sequential read: 9.73 MiB/s (6.580 s)
+Sequential read: median 11.872 ms, p95 19.006 ms
+Random 4 KiB read: median 1.243 ms, p95 1.899 ms
+Metadata stat: median 12.071 ms, p95 14.680 ms
+Four concurrent random reads: 5.02 MiB/s (0.398 s)
+Four concurrent random reads: median 2.311 ms, p95 5.422 ms
+rep=4
+Sequential write: 9.06 MiB/s (7.063 s)
+Sequential write: median 10.433 ms, p95 22.411 ms
+fsync: 210.479 ms
+Sequential read: 13.18 MiB/s (4.855 s)
+Sequential read: median 8.003 ms, p95 17.494 ms
+Random 4 KiB read: median 0.521 ms, p95 0.790 ms
+Metadata stat: median 5.070 ms, p95 13.591 ms
+Four concurrent random reads: 7.80 MiB/s (0.256 s)
+Four concurrent random reads: median 1.764 ms, p95 3.642 ms
+rep=5
+Sequential write: 8.94 MiB/s (7.161 s)
+Sequential write: median 12.598 ms, p95 20.272 ms
+fsync: 252.338 ms
+Sequential read: 9.54 MiB/s (6.711 s)
+Sequential read: median 12.018 ms, p95 19.648 ms
+Random 4 KiB read: median 1.244 ms, p95 1.725 ms
+Metadata stat: median 10.918 ms, p95 13.429 ms
+Four concurrent random reads: 5.59 MiB/s (0.358 s)
+Four concurrent random reads: median 2.173 ms, p95 4.742 ms

@@ -1,0 +1,20 @@
+rep=1
+Small files upload: 1.212 s
+Small files list: 0.031 s
+Small files download: 1.009 s
+rep=2
+Small files upload: 1.016 s
+Small files list: 0.040 s
+Small files download: 0.926 s
+rep=3
+Small files upload: 0.914 s
+Small files list: 0.012 s
+Small files download: 0.942 s
+rep=4
+Small files upload: 1.049 s
+Small files list: 0.032 s
+Small files download: 0.862 s
+rep=5
+Small files upload: 0.963 s
+Small files list: 0.016 s
+Small files download: 0.721 s

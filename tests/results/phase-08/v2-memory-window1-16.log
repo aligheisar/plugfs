@@ -1,0 +1,8 @@
+2026-12-19T07:53:12.975281Z  INFO AOA negotiation sent; waiting for USB re-enumeration
+2026-12-19T07:53:14.975423Z  INFO Claimed AOA bulk interface interface=0 input_endpoint=0x81 output_endpoint=0x01
+2026-12-19T07:53:14.975432Z  INFO Negotiated framed benchmark USB link speed=High packet=512
+{"frame":16379,"host_cpu_s":0.053601,"host_peak_rss_kib":4636,"mib_per_direction":16,"mibs_per_direction":8.965135352890398,"rep":1,"seconds":1.7846914040000001,"window":1}
+{"frame":16379,"host_cpu_s":0.056672,"host_peak_rss_kib":4636,"mib_per_direction":16,"mibs_per_direction":7.828049686823216,"rep":2,"seconds":2.04393184,"window":1}
+{"frame":16379,"host_cpu_s":0.060059,"host_peak_rss_kib":4636,"mib_per_direction":16,"mibs_per_direction":7.693124169493589,"rep":3,"seconds":2.079779248,"window":1}
+{"frame":16379,"host_cpu_s":0.05840899999999999,"host_peak_rss_kib":4636,"mib_per_direction":16,"mibs_per_direction":8.362913581534054,"rep":4,"seconds":1.9132088170000001,"window":1}
+{"frame":16379,"host_cpu_s":0.057275999999999966,"host_peak_rss_kib":4636,"mib_per_direction":16,"mibs_per_direction":8.256803946141696,"rep":5,"seconds":1.9377957989999999,"window":1}

@@ -1,0 +1,5 @@
+2026-12-19T07:54:34.034155Z  INFO AOA negotiation sent; waiting for USB re-enumeration
+2026-12-19T07:54:36.034321Z  INFO Claimed AOA bulk interface interface=0 input_endpoint=0x81 output_endpoint=0x01
+2026-12-19T07:54:36.034331Z  INFO Negotiated raw benchmark USB link speed=High packet=512
+{"android_reader_cpu_s":0.005775833,"android_writer_cpu_s":13.962241988,"chunk":16384,"completion_s":23.907968357,"download_mib":1024,"download_mibs":42.83155991118762,"handshake_us":616785,"host_cpu_s":1.7780610000000001,"host_peak_rss_kib":4596,"in_queue_depth":4,"out_queue_depth":0,"rep":1,"upload_mib":0,"upload_mibs":0.0}
+{"android_reader_cpu_s":57.801195246,"android_writer_cpu_s":0.0,"chunk":16384,"completion_s":94.481866787,"download_mib":0,"download_mibs":0.0,"handshake_us":272,"host_cpu_s":1.669956,"host_peak_rss_kib":4596,"in_queue_depth":0,"out_queue_depth":0,"rep":1,"upload_mib":1024,"upload_mibs":10.838058506067693}

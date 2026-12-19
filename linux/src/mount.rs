@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const TTL: Duration = Duration::ZERO;
 const GENERATION: Generation = Generation(1);
 
-pub fn mount(client: Client, path: &Path) -> io::Result<()> {
+pub fn mount(client: Client, path: &Path, pipeline_reads: bool) -> io::Result<()> {
     let mut config = Config::default();
     config.n_threads = Some(client.window());
     config.mount_options = vec![
@@ -31,9 +31,19 @@ pub fn mount(client: Client, path: &Path) -> io::Result<()> {
         MountOption::NoExec,
         MountOption::DefaultPermissions,
     ];
-    // Check access to the authorized root before exposing the mount.
+    let fs = authorized_fs(client, pipeline_reads)?;
+    fuser::mount2(fs, path, &config)
+}
+
+fn authorized_fs(client: Client, pipeline_reads: bool) -> io::Result<AndroidFs> {
+    let read_window = if pipeline_reads {
+        client.window().saturating_sub(1).max(1)
+    } else {
+        1
+    };
     let fs = AndroidFs {
         client,
+        read_window,
         parents: Mutex::new(HashMap::new()),
         uid: unsafe { libc::geteuid() },
         gid: unsafe { libc::getegid() },
@@ -68,11 +78,79 @@ pub fn mount(client: Client, path: &Path) -> io::Result<()> {
             Err(error) => return Err(io::Error::from_raw_os_error(error)),
         }
     }
-    fuser::mount2(fs, path, &config)
+    Ok(fs)
+}
+
+pub fn bench_storage(client: Client, mib: u32, repeats: u32) -> io::Result<()> {
+    const BLOCK: usize = 128 * 1024;
+    let fs = authorized_fs(client, false)?;
+    let mut buffer: Vec<u8> = (0..BLOCK).map(|i| (i * 13 + (i >> 8) * 31) as u8).collect();
+    let blocks = u64::from(mib) * 8;
+    for rep in 1..=repeats {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let name = format!("plugfs-perf-{}-{stamp}.bin", std::process::id());
+        let name = OsStr::new(&name);
+        let parent = INodeNo(1);
+        let (_, handle) = fs
+            .create_entry(parent, name, Some(libc::O_RDWR))
+            .map_err(io::Error::from_raw_os_error)?;
+        let handle = handle.ok_or_else(|| io::Error::other("Create did not return a handle"))?;
+        let result = (|| {
+            let start = Instant::now();
+            for index in 0..blocks {
+                buffer[..8].copy_from_slice(&index.to_le_bytes());
+                let count = fs
+                    .write_bytes(handle, index * BLOCK as u64, &buffer)
+                    .map_err(io::Error::from_raw_os_error)?;
+                if count as usize != BLOCK {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "Short storage benchmark write",
+                    ));
+                }
+            }
+            let write_s = start.elapsed().as_secs_f64();
+            let start = Instant::now();
+            fs.mutate_empty(0x34, handle.0.to_be_bytes().to_vec())
+                .map_err(io::Error::from_raw_os_error)?;
+            let fsync_s = start.elapsed().as_secs_f64();
+            let start = Instant::now();
+            for index in 0..blocks {
+                buffer[..8].copy_from_slice(&index.to_le_bytes());
+                let data = fs
+                    .read_bytes(handle, index * BLOCK as u64, BLOCK as u32)
+                    .map_err(io::Error::from_raw_os_error)?;
+                if data != buffer {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Storage benchmark data mismatch",
+                    ));
+                }
+            }
+            let read_s = start.elapsed().as_secs_f64();
+            println!(
+                "{}",
+                serde_json::json!({
+                    "rep": rep, "mib": mib, "write_s": write_s, "read_s": read_s, "fsync_s": fsync_s,
+                    "write_mibs": f64::from(mib) / write_s, "read_mibs": f64::from(mib) / read_s,
+                })
+            );
+            Ok(())
+        })();
+        let release = fs.empty(0x22, handle.0.to_be_bytes().to_vec());
+        let remove = named(parent, name).and_then(|body| fs.mutate_empty(0x38, body));
+        result?;
+        release.and(remove).map_err(io::Error::from_raw_os_error)?;
+    }
+    Ok(())
 }
 
 struct AndroidFs {
     client: Client,
+    read_window: usize,
     // Android never reuses IDs inside a session and caps their total count.
     // FUSE can forget its references without invalidating the corresponding remote IDs.
     parents: Mutex<HashMap<u64, u64>>,
@@ -247,17 +325,73 @@ impl AndroidFs {
         Ok(written)
     }
 
+    fn read_request(handle: FileHandle, offset: u64, count: usize) -> Vec<u8> {
+        let mut request = handle.0.to_be_bytes().to_vec();
+        request.extend_from_slice(&offset.to_be_bytes());
+        request.extend_from_slice(&(count as u32).to_be_bytes());
+        request
+    }
+
+    fn read_batch(
+        &self,
+        handle: FileHandle,
+        offset: u64,
+        size: usize,
+        result: &mut Vec<u8>,
+    ) -> Result<bool, i32> {
+        let mut pending = Vec::with_capacity(self.read_window);
+        let mut next = result.len();
+        while next < size && pending.len() < self.read_window {
+            let count = (size - next).min(self.client.max_read());
+            let Some(position) = offset.checked_add(next as u64) else {
+                // A short read in the current batch may finish before an
+                // overflowing speculative offset ever becomes necessary.
+                break;
+            };
+            let reply = self
+                .client
+                .submit(0x21, Self::read_request(handle, position, count))?;
+            pending.push((count, reply));
+            next += count;
+        }
+        if pending.is_empty() {
+            return Err(libc::EOVERFLOW);
+        }
+        let mut pending = pending.into_iter();
+        for (count, reply) in pending.by_ref() {
+            let bytes = reply.recv().map_err(|_| libc::ENODEV)??;
+            if bytes.len() > count {
+                return Err(libc::EPROTO);
+            }
+            result.extend_from_slice(&bytes);
+            if bytes.len() < count {
+                // Discard prefetch past a short block. The next batch, if
+                // needed, starts immediately after the actual bytes read.
+                for (_, later) in pending {
+                    let _ = later.recv();
+                }
+                return Ok(bytes.is_empty());
+            }
+        }
+        Ok(false)
+    }
+
     fn read_bytes(&self, handle: FileHandle, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
         let mut result = Vec::with_capacity(size as usize);
         while result.len() < size as usize {
+            if self.read_window > 1 && size as usize - result.len() > self.client.max_read() {
+                if self.read_batch(handle, offset, size as usize, &mut result)? {
+                    break;
+                }
+                continue;
+            }
             let count = (size as usize - result.len()).min(self.client.max_read());
             let position = offset
                 .checked_add(result.len() as u64)
                 .ok_or(libc::EOVERFLOW)?;
-            let mut request = handle.0.to_be_bytes().to_vec();
-            request.extend_from_slice(&position.to_be_bytes());
-            request.extend_from_slice(&(count as u32).to_be_bytes());
-            let bytes = self.client.call(0x21, request)?;
+            let bytes = self
+                .client
+                .call(0x21, Self::read_request(handle, position, count))?;
             if bytes.len() > count {
                 return Err(libc::EPROTO);
             }

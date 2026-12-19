@@ -68,7 +68,14 @@ class PlugFSService : Service() {
         storageConnection = connection
         worker = thread(name = "plugfs-accessory") {
             try {
-                processStream(FileInputStream(opened.fileDescriptor), FileOutputStream(opened.fileDescriptor), protocolVersion(accessory), connection)
+                val input = FileInputStream(opened.fileDescriptor)
+                val output = FileOutputStream(opened.fileDescriptor)
+                val version = protocolVersion(accessory)
+                when (version) {
+                    "bench" -> RawBenchmark.run(input, output, { running }, { runCatching { opened.close() } })
+                    "bench-v2" -> RawBenchmark.framed(input, output) { running }
+                    else -> processStream(input, output, version, connection)
+                }
             } catch (error: IOException) {
                 Log.i(TAG, "Accessory stream closed", error)
             } finally {
@@ -115,9 +122,10 @@ class PlugFSService : Service() {
     }
 
     private fun protocolVersion(accessory: UsbAccessory): String =
-        when (accessory.version) {
+        when (val version = accessory.version) {
             "1" -> "1"
             "2" -> "2"
+            "bench", "bench-v2" -> if (BuildConfig.DEBUG) version else throw IOException("Raw benchmark requires a debug build")
             else -> throw IOException("Unsupported accessory protocol version")
         }
 

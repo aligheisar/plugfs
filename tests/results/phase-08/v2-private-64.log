@@ -1,0 +1,9 @@
+2026-12-19T07:45:17.979186Z  INFO AOA negotiation sent; waiting for USB re-enumeration
+2026-12-19T07:45:19.979311Z  INFO Claimed AOA bulk interface interface=0 input_endpoint=0x81 output_endpoint=0x01
+2026-12-19T07:45:19.979320Z  INFO Negotiated USB link speed=High
+2026-12-19T07:45:19.979957Z  INFO Negotiated v2 limits frame=16379 outstanding=4
+{"fsync_s":0.222473098,"mib":64,"read_mibs":9.517484216545839,"read_s":6.724466103,"rep":1,"write_mibs":9.755539750812233,"write_s":6.560375093}
+{"fsync_s":0.218709259,"mib":64,"read_mibs":9.389254786330374,"read_s":6.816302407,"rep":2,"write_mibs":9.56845271475807,"write_s":6.688646734}
+{"fsync_s":0.219084254,"mib":64,"read_mibs":9.815764008226276,"read_s":6.520124154,"rep":3,"write_mibs":9.314659658383494,"write_s":6.870889796}
+{"fsync_s":0.226367822,"mib":64,"read_mibs":9.534912371644197,"read_s":6.712174953,"rep":4,"write_mibs":9.63185860134912,"write_s":6.644615816}
+{"fsync_s":0.234359943,"mib":64,"read_mibs":9.571182166855662,"read_s":6.686739306,"rep":5,"write_mibs":8.881545190649287,"write_s":7.205953314}
