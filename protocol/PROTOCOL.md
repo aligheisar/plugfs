@@ -60,6 +60,13 @@ Values are stable within major version 2. Unassigned values are reserved. These 
 | `0x3b` | CHECK_WRITE | request/response | Writable storage |
 | `0x3c` | RENAME_NOREPLACE | request/response | Writable storage |
 | `0x3d` | FSYNCDIR | request/response | Writable storage |
+| `0x3e` | CHECK_EXCLUSIVE_WORKSPACE | request/response | Optional read-only storage operation |
+
+CHECK_EXCLUSIVE_WORKSPACE has empty request and success bodies. Success confirms that the
+connection is currently authorized for the private workspace. That workspace has a single
+authorized storage session and no external writer. A read-only host may use this result to
+enable kernel file and directory caching for the current mount. Older peers and shared
+document trees return UNSUPPORTED_OPERATION. A revoked workspace returns ACCESS_DENIED.
 
 Successful responses echo the request's opcode and request ID and carry that operation's success body. A failed operation has kind `response`, opcode `ERROR`, and the same request ID. A request using an unknown or unsupported opcode receives `ERROR/UNSUPPORTED_OPERATION` when the request ID can be safely read. Malformed envelopes or control messages close the session; an unknown operation in an established session receives `UNSUPPORTED_OPERATION` when a response can be sent safely.
 
@@ -159,8 +166,9 @@ also require the write grant. Ending access invalidates the session.
 
 Capability bit 1 (mask `0x00000002`) requires bit 0 and a negotiated maximum
 frame of at least 554 bytes. It indicates protocol support. Android additionally
-requires explicit write approval for the connection. For a picker-selected
-folder it also requires a persisted write grant. The host can poll CHECK_WRITE to wait for approval.
+requires approval for the private PlugFS workspace. Picker-selected SAF trees
+are read-only even when a historical write grant still exists. The host can
+poll CHECK_WRITE to wait for workspace approval.
 
 | Operation | Request | Successful response |
 |---|---|---|
@@ -198,20 +206,11 @@ RENAME of a path to itself succeeds if the source exists.
   replacement. Existing file descriptors remain attached to their original
   data after unlink or replacement. Directory removal requires an empty
   directory. Removing or replacing an open directory returns BUSY.
-- On a picker-selected SAF tree, UNLINK and RENAME require closed files.
-  RMDIR returns UNSUPPORTED_OPERATION because Android's external-storage
-  provider deletes directories recursively. RENAME supports regular files
-  in the same directory with a vacant destination. Existing destinations
-  return ALREADY_EXISTS, cross-directory moves return CROSS_DEVICE, and
-  directory renames return UNSUPPORTED_OPERATION. The provider may adjust
-  names or reject a mutation if another Android app changes the same folder
-  concurrently. PlugFS cannot guarantee isolation from those writers.
-
 A WRITE reply confirms descriptor acceptance, which can include buffered
 data. FLUSH checks the handle and current access. FSYNC on a writable handle
 calls descriptor fsync for file data and metadata. To persist a workspace
 rename, sync the new file before rename and sync affected parent directories
-afterward using FSYNCDIR. SAF returns UNSUPPORTED_OPERATION for FSYNCDIR.
+afterward using FSYNCDIR.
 Direct I/O sends writes through to Android before
 acknowledging them to the Linux application. When a Linux write spans frames,
 it can return the length of the confirmed prefix. There is no rollback for

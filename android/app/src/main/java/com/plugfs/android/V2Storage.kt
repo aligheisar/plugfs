@@ -94,6 +94,10 @@ internal class V2Storage(private val session: () -> StorageSession?) {
                     input.finish()
                     storage.checkWritable()
                 }
+                0x3e -> {
+                    input.finish()
+                    storage.checkExclusiveWorkspace()
+                }
                 0x3a -> {
                     input.finish()
                     storage.stat()
@@ -150,7 +154,7 @@ internal class V2Storage(private val session: () -> StorageSession?) {
         const val MIN_FRAME = 512
         const val MIN_WRITE_FRAME = 554
         private val writeOperations = (0x30..0x39).toSet() + setOf(0x23, 0x3b, 0x3c, 0x3d)
-        private val operations = writeOperations + setOf(0x10, 0x11, 0x12, 0x13, 0x14, 0x20, 0x21, 0x22, 0x3a)
+        private val operations = writeOperations + setOf(0x10, 0x11, 0x12, 0x13, 0x14, 0x20, 0x21, 0x22, 0x3a, 0x3e)
         val handleChanges = writeOperations + setOf(0x12, 0x14, 0x20, 0x22)
     }
 }

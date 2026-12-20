@@ -43,10 +43,7 @@ ambiguous provider names are excluded from listings. A session is limited to
 hold bounded snapshots and return paged metadata. Files are read at explicit
 offsets through seekable descriptors. A provider returning a pipe cannot
 serve a filesystem OPEN.
-For a writable mount, select **Allow read and write access for this USB
-connection** after granting write access in the picker. SAF supports random
-writes on seekable descriptors. Its directory operations and replacement
-semantics are narrower than those of a native filesystem. [ContentResolver descriptor contract](https://developer.android.com/reference/android/content/ContentResolver#openFileDescriptor(android.net.Uri,%20java.lang.String))
+Shared SAF folders are mounted read-only.
 
 **Share PlugFS workspace (read and write)** authorizes a separate root in
 PlugFS's private data directory. This root is managed exclusively by PlugFS,

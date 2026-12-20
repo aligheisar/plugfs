@@ -37,25 +37,16 @@ video. Record each app and device tested.
 
 ## Writable mount smoke test
 
-Select a dedicated empty Android test folder and mount it with `plugfs mount
---write`. Approve read and write access for the connection. For the emulator,
-use the debug v2 bridge and target only the simulator's USB topology. Verify
-the simulator before testing a physical device.
+Start `plugfs mount --write` and approve **Share PlugFS workspace (read and
+write)**. For the emulator, use the v2 debug bridge or the simulator USB topology.
 
 ```sh
-python3 tests/write-mount.py ~/mnt/plugfs
+python3 tests/write-mount.py ~/mnt/plugfs --workspace
 plugfs unmount ~/mnt/plugfs
 ```
 
-The check copies data in both directions, edits it, writes and syncs beyond
-4 GiB using a sparse file, uses two simultaneous handles, checks conflict
-and deletion behavior, and verifies that a failed replacement preserves the
-original. Remove the empty test directory with the Android Files app.
-
-For the private workspace, approve **Share PlugFS workspace (read and write)**
-and pass `--workspace` to the same test. This also covers atomic replacement
-with the old file still open, directory fsync, directory rename with an open
-descendant, cross-directory moves, and nonrecursive directory removal.
+This covers file writes, fsync, atomic replacement with the old file still open,
+cross-directory moves, and nonrecursive directory removal.
 
 ## USB performance
 
@@ -72,3 +63,12 @@ For deterministic pending-upload cleanup coverage, run
 `plugfs-debug://v1` in the emulator Device panel. The test stops after
 sending a partial upload over the debug bridge and checks that MediaStore
 removed the pending entry.
+
+## Workspace cache revocation
+
+Create a nonempty fixture through a writable private workspace mount, unmount,
+then reconnect and mount the workspace read-only. Run
+`python3 tests/cache-revoke.py /path/to/mount fixture.bin` and select
+**End USB Access** when prompted. The check keeps a warm descriptor open while
+the mount is revoked, then verifies that its cached data can no longer be read.
+Run it over AOA or the emulator's v2 debug bridge.

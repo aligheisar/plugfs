@@ -80,8 +80,8 @@ internal class StorageSession(
     }
 
     @Synchronized
-    fun list(parent: Long): List<Metadata> = access {
-        val entries = entries(parent).take(MAX_OBJECTS + 1).toList()
+    fun list(parent: Long, cache: Boolean = false): List<Metadata> = access {
+        val entries = entries(parent, cache).take(MAX_OBJECTS + 1).toList()
         if (entries.size > MAX_OBJECTS) throw StorageFailure(11, "Directory exceeds enumeration limit")
         val names = entries.groupingBy { it.name }.eachCount()
         val visible = entries.filter { names[it.name] == 1 }
@@ -124,6 +124,10 @@ internal class StorageSession(
             if (stream.channel.read(buffer, offset + position) <= 0) break
         }
         if (buffer.hasRemaining()) buffer.array().copyOf(buffer.position()) else buffer.array()
+    }
+
+    fun checkExclusiveWorkspace() = access {
+        if (tree !is WorkspaceStorageTree) throw StorageFailure(7, "Backend can have external writers")
     }
 
     @Synchronized
@@ -287,7 +291,7 @@ internal class StorageSession(
     @Synchronized
     fun openDirectory(id: Long): Long = access {
         checkHandleLimit()
-        val directory = Directory(key(id), list(id))
+        val directory = Directory(key(id), list(id, cache = !writable))
         nextHandle++.also { directories[it] = directory }
     }
 
@@ -343,6 +347,7 @@ internal class StorageSession(
         directories.clear()
         objects.clear()
         ids.clear()
+        (tree as? SafStorageTree)?.close()
     }
 
     private fun checkHandleLimit() {
@@ -353,10 +358,11 @@ internal class StorageSession(
 
     private fun key(id: Long) = objects[id] ?: throw FileNotFoundException()
 
-    private fun entries(parent: Long): Sequence<StorageEntry> {
+    private fun entries(parent: Long, cache: Boolean = false): Sequence<StorageEntry> {
         val key = key(parent)
         if (!tree.stat(key).directory) throw StorageFailure(4, "Expected a directory")
-        return tree.children(key).filter { validName(it.name) }
+        val children = if (cache && tree is SafStorageTree) tree.children(key, cached = true) else tree.children(key)
+        return children.filter { validName(it.name) }
     }
 
     private fun metadata(entry: StorageEntry): Metadata {
