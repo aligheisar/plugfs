@@ -61,6 +61,7 @@ struct Request {
     reply: SyncSender<Result<Vec<u8>, i32>>,
 }
 
+#[derive(Clone)]
 pub struct Client {
     requests: SyncSender<Request>,
     limits: Hello,

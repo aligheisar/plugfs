@@ -26,12 +26,11 @@ internal object StorageAccess {
     }
 
     @Synchronized
-    fun approve(context: Context, connection: Connection, uri: Uri, writable: Boolean = false): Boolean {
+    fun approve(context: Context, connection: Connection, uri: Uri): Boolean {
         if (current !== connection || connection.session != null) return false
         val tree = SafStorageTree(context.contentResolver, uri)
         tree.checkGrant()
-        if (writable) tree.checkWriteGrant()
-        connection.session = StorageSession(tree, writable) { connection.authorized }
+        connection.session = StorageSession(tree) { connection.authorized }
         connection.authorized = true
         return true
     }

@@ -54,21 +54,9 @@ renames or deletion. Use **End USB access** to revoke live handles.
 Memory mapping requires kernel support for FUSE direct-I/O mappings.
 After a USB disconnect, unmount and reconnect for a fresh session.
 
-Pass `--write` to `plugfs mount` for a writable mount, then choose
-**Allow read and write access for this USB connection** on Android. If the
-button is disabled, choose the folder again to obtain a write grant.
-
-Writable SAF mounts support file creation, copying, offset writes, truncation,
-file sync, directory creation, deletion of closed files, and same-directory
-file renames to unused names. Saving in place works. Editors that replace an
-existing file by renaming a temporary file receive an error and retain the
-original file. Remove directories in Android's Files app. The SAF provider
-exposes recursive directory deletion, so the mount rejects Linux `rmdir`.
-Ownership, permission and timestamp changes are unsupported.
-
-For directory deletion, moves across directories, or editors that save by
-atomically replacing a file, choose **Share PlugFS workspace (read and write)**
-after starting the writable mount. This shares a dedicated folder in PlugFS's
+Shared folders are mounted read-only. For writes, pass `--write` to
+`plugfs mount` and choose **Share PlugFS workspace (read and write)** on Android.
+This shares a dedicated folder in PlugFS's
 private app storage. Workspace files persist across connections and are removed
 if PlugFS is uninstalled or its app data is cleared. Copy any files you want to
 keep out of the workspace before clearing app data.

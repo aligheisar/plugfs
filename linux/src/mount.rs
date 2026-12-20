@@ -9,10 +9,11 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const TTL: Duration = Duration::ZERO;
+const READ_ONLY_TTL: Duration = Duration::from_secs(1);
+const MAX_READ_AHEAD: u32 = 128 * 1024;
 const GENERATION: Generation = Generation(1);
 
 pub fn mount(client: Client, path: &Path, pipeline_reads: bool) -> io::Result<()> {
@@ -31,8 +32,40 @@ pub fn mount(client: Client, path: &Path, pipeline_reads: bool) -> io::Result<()
         MountOption::NoExec,
         MountOption::DefaultPermissions,
     ];
-    let fs = authorized_fs(client, pipeline_reads)?;
-    fuser::mount2(fs, path, &config)
+    let mut fs = authorized_fs(client, pipeline_reads)?;
+    // Older Android builds return EOPNOTSUPP for this optional query.
+    if !fs.client.writable() {
+        fs.cache_pages = match fs.empty(0x3e, Vec::new()) {
+            Ok(()) => true,
+            Err(libc::EOPNOTSUPP) => false,
+            Err(error) => return Err(io::Error::from_raw_os_error(error)),
+        };
+    }
+    if !fs.cache_pages {
+        return fuser::mount2(fs, path, &config);
+    }
+    let client = fs.client.clone();
+    let parents = Arc::clone(&fs.parents);
+    let session = fuser::spawn_mount2(fs, path, &config)?;
+    while !session.guard.is_finished() {
+        std::thread::sleep(READ_ONLY_TTL);
+        if !session.guard.is_finished() {
+            if let Err(error) = client.call(0x3e, Vec::new()) {
+                // Lazy unmount alone leaves cached pages readable through open descriptors.
+                let known = parents.lock().unwrap().keys().copied().collect::<Vec<_>>();
+                let notifier = session.notifier();
+                for ino in std::iter::once(1).chain(known) {
+                    if let Err(failure) = notifier.inval_inode(INodeNo(ino), 0, 0) {
+                        tracing::debug!(ino, %failure, "Kernel cache invalidation result");
+                    }
+                }
+                drop(notifier);
+                session.umount_and_join()?;
+                return Err(io::Error::from_raw_os_error(error));
+            }
+        }
+    }
+    session.join()
 }
 
 fn authorized_fs(client: Client, pipeline_reads: bool) -> io::Result<AndroidFs> {
@@ -44,7 +77,8 @@ fn authorized_fs(client: Client, pipeline_reads: bool) -> io::Result<AndroidFs> 
     let fs = AndroidFs {
         client,
         read_window,
-        parents: Mutex::new(HashMap::new()),
+        cache_pages: false,
+        parents: Arc::new(Mutex::new(HashMap::new())),
         uid: unsafe { libc::geteuid() },
         gid: unsafe { libc::getegid() },
     };
@@ -64,7 +98,7 @@ fn authorized_fs(client: Client, pipeline_reads: bool) -> io::Result<AndroidFs> 
                 if !prompted {
                     if fs.client.writable() {
                         eprintln!(
-                            "Open PlugFS on Android and approve folder write access or share the PlugFS workspace."
+                            "Open PlugFS on Android and share the PlugFS workspace for write access."
                         );
                     } else {
                         eprintln!(
@@ -151,14 +185,23 @@ pub fn bench_storage(client: Client, mib: u32, repeats: u32) -> io::Result<()> {
 struct AndroidFs {
     client: Client,
     read_window: usize,
+    cache_pages: bool,
     // Android never reuses IDs inside a session and caps their total count.
     // FUSE can forget its references without invalidating the corresponding remote IDs.
-    parents: Mutex<HashMap<u64, u64>>,
+    parents: Arc<Mutex<HashMap<u64, u64>>>,
     uid: u32,
     gid: u32,
 }
 
 impl AndroidFs {
+    fn ttl(&self) -> Duration {
+        if self.client.writable() {
+            Duration::ZERO
+        } else {
+            READ_ONLY_TTL
+        }
+    }
+
     fn metadata(&self, id: u64) -> Result<Metadata, i32> {
         let body = self.client.call(0x11, id.to_be_bytes().to_vec())?;
         let mut bytes = body.as_slice();
@@ -205,7 +248,7 @@ impl AndroidFs {
     }
 
     fn remember_parent(&self, entry: &Metadata, parent: u64) {
-        if entry.directory && entry.id != 1 {
+        if (entry.directory || self.cache_pages) && entry.id != 1 {
             self.parents.lock().unwrap().insert(entry.id, parent);
         }
     }
@@ -489,20 +532,21 @@ impl Filesystem for AndroidFs {
         if self.client.writable() {
             let _ = config.add_capabilities(InitFlags::FUSE_ATOMIC_O_TRUNC);
         }
+        let _ = config.set_max_readahead(MAX_READ_AHEAD);
         let _ = config.add_capabilities(InitFlags::FUSE_DIRECT_IO_ALLOW_MMAP);
         Ok(())
     }
 
     fn lookup(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         match self.lookup_entry(parent.0, name) {
-            Ok(entry) => reply.entry(&TTL, &self.attr(&entry), GENERATION),
+            Ok(entry) => reply.entry(&self.ttl(), &self.attr(&entry), GENERATION),
             Err(error) => reply.error(Errno::from_i32(error)),
         }
     }
 
     fn getattr(&self, _: &Request, ino: INodeNo, _: Option<FileHandle>, reply: ReplyAttr) {
         match self.metadata(ino.0) {
-            Ok(entry) => reply.attr(&TTL, &self.attr(&entry)),
+            Ok(entry) => reply.attr(&self.ttl(), &self.attr(&entry)),
             Err(error) => reply.error(Errno::from_i32(error)),
         }
     }
@@ -521,6 +565,7 @@ impl Filesystem for AndroidFs {
             self.open_handle(0x20, ino.0)
         };
         match result {
+            Ok(handle) if self.cache_pages && !write => reply.opened(handle, FopenFlags::empty()),
             Ok(handle) => reply.opened(handle, FopenFlags::FOPEN_DIRECT_IO),
             Err(error) => reply.error(Errno::from_i32(error)),
         }
@@ -573,7 +618,7 @@ impl Filesystem for AndroidFs {
     ) {
         match self.create_entry(parent, name, Some(flags)) {
             Ok((entry, Some(handle))) => reply.created(
-                &TTL,
+                &self.ttl(),
                 &self.attr(&entry),
                 GENERATION,
                 handle,
@@ -586,7 +631,7 @@ impl Filesystem for AndroidFs {
 
     fn mkdir(&self, _: &Request, parent: INodeNo, name: &OsStr, _: u32, _: u32, reply: ReplyEntry) {
         match self.create_entry(parent, name, None) {
-            Ok((entry, _)) => reply.entry(&TTL, &self.attr(&entry), GENERATION),
+            Ok((entry, _)) => reply.entry(&self.ttl(), &self.attr(&entry), GENERATION),
             Err(error) => reply.error(Errno::from_i32(error)),
         }
     }
@@ -699,7 +744,7 @@ impl Filesystem for AndroidFs {
             Ok(entry)
         })();
         match result {
-            Ok(entry) => reply.attr(&TTL, &self.attr(&entry)),
+            Ok(entry) => reply.attr(&self.ttl(), &self.attr(&entry)),
             Err(error) => reply.error(Errno::from_i32(error)),
         }
     }
@@ -722,6 +767,7 @@ impl Filesystem for AndroidFs {
 
     fn opendir(&self, _: &Request, ino: INodeNo, _: OpenFlags, reply: ReplyOpen) {
         match self.open_handle(0x12, ino.0) {
+            Ok(handle) if self.cache_pages => reply.opened(handle, FopenFlags::FOPEN_CACHE_DIR),
             Ok(handle) => reply.opened(handle, FopenFlags::empty()),
             Err(error) => reply.error(Errno::from_i32(error)),
         }
@@ -751,8 +797,13 @@ impl Filesystem for AndroidFs {
         offset: u64,
         mut reply: ReplyDirectoryPlus,
     ) {
+        let ttl = if self.cache_pages {
+            self.ttl()
+        } else {
+            Duration::ZERO
+        };
         match self.visit_directory(ino.0, handle, offset, |attr, next, name| {
-            reply.add(attr.ino, next, name, &TTL, attr, GENERATION)
+            reply.add(attr.ino, next, name, &ttl, attr, GENERATION)
         }) {
             Ok(()) => reply.ok(),
             Err(error) => reply.error(Errno::from_i32(error)),

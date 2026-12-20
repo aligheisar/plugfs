@@ -209,11 +209,14 @@ With 1 MiB calls and read pipelining, AOA reached 26.32 MiB/s read across three 
 
 ## Phase 09 — Caching and consistency
 
-- [ ] Integrate Linux page cache, metadata and directory caches, and read-ahead.
-- [ ] Define cache limits, expiration and consistency guarantees.
-- [ ] Investigate Android change notifications; implement reliable invalidation with expiration fallback.
-- [ ] Handle external changes and prevent stale writes from overwriting newer data.
-- [ ] Invalidate session state on reconnect; defer write-back until durability is established.
+- [x] Integrate Linux page cache, metadata and directory caches, and read-ahead.
+- [x] Define cache limits, expiration and consistency guarantees.
+- [x] Investigate Android change notifications; implement reliable invalidation with expiration fallback.
+- [x] Handle external changes and prevent stale writes from overwriting newer data.
+- [x] Invalidate session state on reconnect; defer write-back until durability is established.
+
+[Cache policy and verification](docs/cache-consistency.md). Shared SAF folders
+are read-only. The private workspace provides exclusive write access.
 
 **Acceptance:** Responsive browsing without silent consistency failures.
 

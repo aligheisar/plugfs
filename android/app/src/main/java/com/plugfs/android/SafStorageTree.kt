@@ -1,25 +1,47 @@
 package com.plugfs.android
 
 import android.content.ContentResolver
+import android.database.ContentObserver
 import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import java.io.Closeable
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.atomic.AtomicLong
 
 internal class SafStorageTree(
     private val resolver: ContentResolver,
     private val grant: Uri,
-) : StorageTree {
+) : StorageTree, Closeable {
     override val root = DocumentsContract.getTreeDocumentId(grant)
     private val rootUri = document(root)
+
+    private data class Listing(val key: String, val epoch: Long, val expires: Long, val entries: List<StorageEntry>)
+    private var listing: Listing? = null
+    private val changes = AtomicLong()
+    private val observer = object : ContentObserver(null) {
+        override fun onChange(selfChange: Boolean) {
+            changes.incrementAndGet()
+        }
+    }
+    private var observedUri: Uri? = null
+    private var observerRegistered = false
+
+    override fun close() {
+        if (observerRegistered) resolver.unregisterContentObserver(observer)
+        observerRegistered = false
+        observedUri = null
+        listing = null
+    }
 
     init {
         require(supported(grant))
@@ -37,18 +59,36 @@ internal class SafStorageTree(
             cursor.entry()
         }
 
-    override fun children(key: String): Sequence<StorageEntry> {
+    override fun children(key: String): Sequence<StorageEntry> = children(key, cached = false)
+
+    fun children(key: String, cached: Boolean): Sequence<StorageEntry> {
         checkedDocument(key)
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(grant, key)
+        val now = SystemClock.elapsedRealtime()
+        val epoch = changes.get()
+        if (cached) listing?.let {
+            if (it.key == key && it.epoch == epoch && now < it.expires) return it.entries.asSequence()
+        }
         // Close the provider cursor even when the caller consumes only part of the result.
-        return query(uri).use { cursor ->
+        val entries = query(uri).use { cursor ->
+            if (cached) {
+                val notificationUri = cursor.notificationUri ?: uri
+                if (observedUri != notificationUri) {
+                    close()
+                    observedUri = notificationUri
+                    observerRegistered =
+                        runCatching { resolver.registerContentObserver(notificationUri, true, observer) }.isSuccess
+                }
+            }
             buildList {
                 while (cursor.moveToNext()) {
                     if (size >= 8192) throw StorageFailure(11, "Directory exceeds enumeration limit")
                     add(cursor.entry())
                 }
             }
-        }.asSequence()
+        }
+        if (cached && changes.get() == epoch) listing = Listing(key, epoch, now + 1000, entries)
+        return entries.asSequence()
     }
 
     override fun open(key: String): InputStream =
@@ -64,52 +104,6 @@ internal class SafStorageTree(
             if (error.errno == OsConstants.ESPIPE) throw StorageFailure(7, "File is not seekable")
             throw IOException("Could not check file seekability", error)
         }
-    }
-
-    override fun checkWriteGrant() {
-        if (resolver.persistedUriPermissions.none { it.uri == grant && it.isWritePermission }) {
-            throw StorageFailure(3, "Folder write access was revoked")
-        }
-    }
-
-    override fun openWrite(key: String): WritableFile {
-        val descriptor = resolver.openFileDescriptor(checkedDocument(key), "rw") ?: throw FileNotFoundException()
-        return DescriptorFile(descriptor)
-    }
-
-    override fun create(parent: String, name: String, directory: Boolean): StorageEntry {
-        val mime = if (directory) Document.MIME_TYPE_DIR else "application/octet-stream"
-        val uri = providerCall { DocumentsContract.createDocument(resolver, checkedDocument(parent), mime, name) }
-            ?: throw IOException("Provider could not create document")
-        try {
-            val entry = stat(DocumentsContract.getDocumentId(uri))
-            if (entry.name != name || entry.directory != directory) throw StorageFailure(6, "Provider changed requested name")
-            return entry
-        } catch (error: Exception) {
-            // A directory may have gained children outside this session. Never recursively delete it.
-            if (!directory) runCatching { delete(DocumentsContract.getDocumentId(uri)) }
-            throw error
-        }
-    }
-
-    override fun delete(key: String) {
-        if (!providerCall { DocumentsContract.deleteDocument(resolver, checkedDocument(key)) }) {
-            throw IOException("Provider could not delete document")
-        }
-    }
-
-    override fun rename(key: String, name: String): StorageEntry {
-        val uri = providerCall { DocumentsContract.renameDocument(resolver, checkedDocument(key), name) }
-            ?: throw IOException("Provider could not rename document")
-        return stat(DocumentsContract.getDocumentId(uri))
-    }
-
-    private inline fun <T> providerCall(operation: () -> T): T = try {
-        operation()
-    } catch (error: IllegalStateException) {
-        throw IOException("Document provider operation failed", error)
-    } catch (_: UnsupportedOperationException) {
-        throw StorageFailure(7, "Provider operation unsupported")
     }
 
     private fun checkedDocument(key: String): Uri {
