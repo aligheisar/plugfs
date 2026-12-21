@@ -127,7 +127,7 @@ internal class StorageSession(
     }
 
     fun checkExclusiveWorkspace() = access {
-        if (tree !is WorkspaceStorageTree) throw StorageFailure(7, "Backend can have external writers")
+        if (tree !is WorkspaceStorageTree || !tree.exclusive) throw StorageFailure(7, "Backend can have external writers")
     }
 
     @Synchronized

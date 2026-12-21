@@ -61,6 +61,21 @@ Values are stable within major version 2. Unassigned values are reserved. These 
 | `0x3c` | RENAME_NOREPLACE | request/response | Writable storage |
 | `0x3d` | FSYNCDIR | request/response | Writable storage |
 | `0x3e` | CHECK_EXCLUSIVE_WORKSPACE | request/response | Optional read-only storage operation |
+| `0x40` | COMPUTER_CHALLENGE | request/response | Optional physical-accessory computer authentication |
+| `0x41` | COMPUTER_PROOF | request/response | Optional physical-accessory computer authentication |
+
+The optional computer authentication operations run after HELLO, before
+storage approval. COMPUTER_CHALLENGE carries a DER SubjectPublicKeyInfo
+encoding of the host's P-256 public key. The success body is a fresh
+32-byte nonce. A subsequent challenge replaces the outstanding nonce.
+COMPUTER_PROOF carries a DER ECDSA signature with SHA-256 over the ASCII
+string `PlugFS computer authentication v2`, a zero byte, and that nonce.
+The phone consumes the challenge on the first proof attempt. A valid
+proof returns an empty body and binds the public key fingerprint to this
+connection. Only an explicitly trusted fingerprint allows unattended
+storage approval. The exchange authenticates the computer's key as seen
+by Android. Filesystem records travel over the existing USB transport.
+
 
 CHECK_EXCLUSIVE_WORKSPACE has empty request and success bodies. Success confirms that the
 connection is currently authorized for the private workspace. That workspace has a single

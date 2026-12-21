@@ -18,7 +18,35 @@ Set `JAVA_HOME=/usr/lib/jvm/java-17-openjdk` and `ANDROID_HOME=$HOME/Android/Sdk
 
 From the repository root run `just build`, `just test`, `just lint`, `just format` or `just check`. Platform-specific commands include `just build-android`, `just build-linux`, `just test-android`, and `just test-linux`. Android uses the checked-in Gradle Wrapper; Linux uses Cargo.
 
-Install the debug APK on a connected Android 12+ device with `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`. The app appears as PlugFS and launches when an accessory requests the PlugFS AOA identity (see `protocol/PROTOCOL.md`). Grant the accessory permission prompt when shown.
+## Install and uninstall
+
+After building, run these commands from the repository root:
+
+```sh
+# Install the CLI, udev rules, systemd user unit, and optional Nemo integration.
+# Replace the example ID with the phone's normal USB ID from plugfs devices.
+linux/target/debug/plugfs install linux --usb-id 18d1:4e11 --nemo
+
+# Install or update the Android app on a device with USB debugging enabled.
+plugfs install android android/app/build/outputs/apk/debug/app-debug.apk --serial SERIAL
+
+# Uninstall the Android app and its private data, including its workspace.
+plugfs uninstall android --serial SERIAL
+
+# Stop active automatic mounts and remove the Linux CLI, unit and rules.
+plugfs uninstall linux
+```
+
+Android commands require `adb` and an authorized device. Use `adb devices`
+to find its serial. You can omit `--serial` when ADB has only one target.
+Android uninstallation leaves files in shared storage, including prior
+uploads in `Downloads/PlugFS`.
+
+The Linux installer defaults to `~/.local/bin`. Use `--bin-dir` to choose
+another directory. Run it as your desktop user. It requests `sudo` for the
+udev configuration and expects `fusermount3` and a running systemd user
+manager. See the [plug-and-play guide](docs/plug-and-play.md) for other
+configuration details.
 
 ## USB echo
 
@@ -64,6 +92,9 @@ keep out of the workspace before clearing app data.
 See the [read-only mount verification guide](tests/README.md) for a terminal
 smoke test.
 
+
+See the [plug-and-play guide](docs/plug-and-play.md) to mount approved phones
+automatically through a udev-activated user service.
 
 ## USB performance
 

@@ -10,17 +10,24 @@ import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
 
 /** This directory is private to PlugFS and has no writers outside StorageSession. */
-internal class WorkspaceStorageTree(private val folder: File) : StorageTree {
+internal class WorkspaceStorageTree(
+    folder: File,
+    private val sharedGrant: (() -> Boolean)? = null,
+) : StorageTree {
+    private val folder = folder.canonicalFile
+    val exclusive = sharedGrant == null
     override val root = ""
     override val nativeNamespace = true
 
     init {
-        if (!folder.mkdir() && !folder.isDirectory) throw IOException("Could not open private workspace")
+        if (!this.folder.isDirectory && (!exclusive || !this.folder.mkdir())) throw IOException("Could not open private workspace")
     }
 
-    override fun checkGrant() = Unit
+    override fun checkGrant() {
+        if (sharedGrant?.invoke() == false) throw SecurityException("All-files access was revoked")
+    }
 
-    override fun checkWriteGrant() = Unit
+    override fun checkWriteGrant() = checkGrant()
 
     override fun stat(key: String): StorageEntry {
         val file = file(key)
@@ -31,7 +38,16 @@ internal class WorkspaceStorageTree(private val folder: File) : StorageTree {
     }
 
     override fun children(key: String): Sequence<StorageEntry> =
-        (file(key).list() ?: throw IOException("Could not list workspace")).asSequence().map { stat(child(key, it)) }
+        (file(key).list() ?: throw IOException("Could not list storage")).asSequence()
+            .filter { exclusive || key.isNotEmpty() || !it.equals("Android", ignoreCase = true) }
+            .mapNotNull { name ->
+                try {
+                    stat(child(key, name))
+                } catch (error: StorageFailure) {
+                    if (exclusive || error.code !in setOf(2L, 3L, 7L)) throw error
+                    null
+                }
+            }
 
     override fun open(key: String) = openRandom(key)
 
@@ -80,5 +96,15 @@ internal class WorkspaceStorageTree(private val folder: File) : StorageTree {
 
     private fun child(parent: String, name: String) = if (parent.isEmpty()) name else "$parent/$name"
 
-    private fun file(key: String): File = if (key.isEmpty()) folder else File(folder, key)
+    private fun file(key: String): File {
+        if (key.isEmpty()) return folder
+        val path = File(folder, key)
+        if (!exclusive) {
+            if (key.substringBefore('/').equals("Android", ignoreCase = true)) {
+                throw StorageFailure(3, "Android app directories are excluded")
+            }
+            if (path.canonicalFile != path) throw StorageFailure(7, "Symbolic links are unsupported")
+        }
+        return path
+    }
 }

@@ -2,21 +2,51 @@ package com.plugfs.android
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.app.AlertDialog
+import android.os.Handler
+import android.os.Looper
 import android.widget.TextView
 
 class StorageActivity : Activity() {
     private var message: String? = null
 
+    private val handler = Handler(Looper.getMainLooper())
+    private var shownComputer: String? = null
+    private var shownConnection: StorageAccess.Connection? = null
+    private var shownAuthorized = false
+    private val connectionStatus = object : Runnable {
+        override fun run() {
+            val current = StorageAccess.current
+            if (current !== shownConnection || current?.computer != shownComputer ||
+                (current?.authorized == true) != shownAuthorized
+            ) refresh()
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(connectionStatus)
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
         refresh()
+        handler.post(connectionStatus)
     }
 
     private fun refresh() {
         val folder = StorageAccess.folder(this)
         val candidate = StorageAccess.current
+        shownConnection = candidate
+        shownComputer = candidate?.computer
+        shownAuthorized = candidate?.authorized == true
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val padding = (24 * resources.displayMetrics.density).toInt()
@@ -67,6 +97,65 @@ class StorageActivity : Activity() {
             }
         })
         layout.addView(Button(this).apply {
+            text = "Grant all-files access"
+            isEnabled = !Environment.isExternalStorageManager()
+            setOnClickListener {
+                val settings = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+                startActivity(settings)
+            }
+        })
+        layout.addView(Button(this).apply {
+            text = "Share phone storage for this USB connection (read and write)"
+            isEnabled = Environment.isExternalStorageManager() && candidate != null && !candidate.authorized
+            setOnClickListener {
+                message = try {
+                    if (StorageAccess.approveSharedStorage(checkNotNull(candidate))) {
+                        "Phone storage is shared. The connected computer can change and delete shared files."
+                    } else {
+                        "Grant all-files access and reconnect USB."
+                    }
+                } catch (_: java.io.IOException) {
+                    "Could not open phone storage."
+                }
+                refresh()
+            }
+        })
+        val computer = candidate?.computer
+        if (computer != null && Environment.isExternalStorageManager() && !candidate.authorized) {
+            layout.addView(Button(this).apply {
+                text = "Trust this computer for shared storage"
+                setOnClickListener {
+                    AlertDialog.Builder(this@StorageActivity)
+                        .setTitle("Trust this computer?")
+                        .setMessage("Compare this fingerprint with the PlugFS connection log on your computer. A matching computer can read and write shared storage on future USB connections.\n\n$computer")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Trust") { _, _ ->
+                            message = try {
+                                if (StorageAccess.trustComputer(this@StorageActivity, candidate, computer)) {
+                                    "Computer trusted."
+                                } else {
+                                    "The USB connection changed. Reconnect and try again."
+                                }
+                            } catch (_: java.io.IOException) {
+                                "Could not open phone storage."
+                            }
+                            refresh()
+                        }.show()
+                }
+            })
+        }
+        if (StorageAccess.trustedComputer(this) != null) {
+            layout.addView(Button(this).apply {
+                text = "Forget trusted computer"
+                setOnClickListener {
+                    val session = StorageAccess.forgetComputer(this@StorageActivity)
+                    if (session != null) kotlin.concurrent.thread(name = "plugfs-revoke") { session.close() }
+                    message = "Computer forgotten."
+                    refresh()
+                }
+            })
+        }
+        layout.addView(Button(this).apply {
             text = "End USB access"
             isEnabled = candidate?.authorized == true
             setOnClickListener {
@@ -84,7 +173,7 @@ class StorageActivity : Activity() {
                 refresh()
             }
         })
-        setContentView(layout)
+        setContentView(ScrollView(this).apply { addView(layout) })
     }
 
     private fun endConnection() {

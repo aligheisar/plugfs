@@ -97,27 +97,56 @@ impl Client {
         self.limits.capabilities & CAP_WRITE != 0
     }
 
+    pub fn make_read_only(&mut self) {
+        self.limits.capabilities &= !CAP_WRITE;
+    }
+
     pub fn window(&self) -> usize {
         self.limits.max_outstanding as usize
     }
 }
 
 pub fn with_client<T>(
-    mut transport: impl BatchTransport,
+    transport: impl BatchTransport,
     write: bool,
     max_frame: u32,
     run: impl FnOnce(Client) -> io::Result<T>,
 ) -> io::Result<T> {
     let required = CAP_READ_ONLY | if write { CAP_WRITE } else { 0 };
-    let limits = session::negotiate_v2_with(&mut transport, required, max_frame, 4)?;
+    with_capabilities(transport, required, required, max_frame, run)
+}
+
+pub fn with_automount_client<T>(
+    transport: impl BatchTransport,
+    max_frame: u32,
+    run: impl FnOnce(Client) -> io::Result<T>,
+) -> io::Result<T> {
+    with_capabilities(
+        transport,
+        CAP_READ_ONLY | CAP_WRITE,
+        CAP_READ_ONLY,
+        max_frame,
+        run,
+    )
+}
+
+fn with_capabilities<T>(
+    mut transport: impl BatchTransport,
+    offered: u32,
+    required: u32,
+    max_frame: u32,
+    run: impl FnOnce(Client) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut limits = session::negotiate_v2_with(&mut transport, offered, max_frame, 4)?;
+    if limits.max_frame < 554 {
+        limits.capabilities &= !CAP_WRITE;
+    }
     tracing::info!(
         frame = limits.max_frame,
         outstanding = limits.max_outstanding,
         "Negotiated v2 limits"
     );
-    if limits.capabilities & required != required
-        || limits.max_frame < if write { 554 } else { 512 }
-    {
+    if limits.capabilities & required != required || limits.max_frame < 512 {
         return Err(io::Error::other(
             "Android did not negotiate the requested storage capabilities",
         ));

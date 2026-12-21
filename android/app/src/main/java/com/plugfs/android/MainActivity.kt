@@ -1,12 +1,16 @@
 package com.plugfs.android
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.hardware.usb.UsbAccessory
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import android.widget.Toast
 
 class MainActivity : Activity() {
     private val usb by lazy { getSystemService(USB_SERVICE) as UsbManager }
@@ -30,30 +34,32 @@ class MainActivity : Activity() {
         } else {
             usb.accessoryList?.firstOrNull()
         } ?: run { finish(); return }
-        val requestIntent = intent ?: return
-        if (requestIntent.hasExtra(UsbManager.EXTRA_PERMISSION_GRANTED)) {
-            if (requestIntent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) && usb.hasPermission(accessory)) {
-                start(accessory)
-                launchNotificationPrompt()
-                finish()
-            } else finish()
-            return
-        }
-        if (usb.hasPermission(accessory)) {
-            start(accessory)
-            launchNotificationPrompt()
+        try {
+            when {
+                intent?.hasExtra(UsbManager.EXTRA_PERMISSION_GRANTED) == true &&
+                    !intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) ->
+                    Toast.makeText(this, "PlugFS USB permission denied", Toast.LENGTH_SHORT).show()
+                usb.hasPermission(accessory) -> {
+                    startForegroundService(Intent(this, PlugFSService::class.java).putExtra(UsbManager.EXTRA_ACCESSORY, accessory))
+                    launchNotificationPrompt()
+                }
+                usb.accessoryList?.contains(accessory) == true ->
+                    usb.requestPermission(accessory, AccessoryPermission.pendingIntent(this, accessory))
+            }
+        } catch (error: IllegalStateException) {
+            Log.i("PlugFS", "USB service start unavailable", error)
+        } catch (error: SecurityException) {
+            Log.i("PlugFS", "USB permission unavailable", error)
+        } finally {
             finish()
-        } else {
-            usb.requestPermission(accessory, AccessoryPermission.pendingIntent(this, accessory))
-            finish()
         }
-    }
-
-    private fun start(accessory: UsbAccessory) {
-        startForegroundService(Intent(this, PlugFSService::class.java).putExtra(UsbManager.EXTRA_ACCESSORY, accessory))
     }
 
     private fun launchNotificationPrompt() {
-        startActivity(Intent(this, NotificationPermissionActivity::class.java))
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            startActivity(Intent(this, NotificationPermissionActivity::class.java))
+        }
     }
 }
