@@ -3,7 +3,10 @@ package com.plugfs.android
 import java.io.FileNotFoundException
 import java.io.IOException
 
-internal class V2Storage(private val session: () -> StorageSession?) {
+internal class V2Storage(
+    private val transferred: (read: Int, written: Int) -> Unit = { _, _ -> },
+    private val session: () -> StorageSession?,
+) {
     fun execute(request: V2Protocol.Message, frameLimit: Int, writeEnabled: Boolean = false): V2Protocol.Message {
         val opcode = request.opcode
         val budget = frameLimit - V2Protocol.HEADER_SIZE
@@ -18,7 +21,9 @@ internal class V2Storage(private val session: () -> StorageSession?) {
                 val count = input.validated { u32() }
                 input.finish()
                 require(count in 1..budget.toLong())
-                return response(request, opcode, storage.readAt(handle, offset, count.toInt()))
+                val data = storage.readAt(handle, offset, count.toInt())
+                transferred(data.size, 0)
+                return response(request, opcode, data)
             }
             val output = V2Protocol.BodyWriter()
             when (opcode) {
@@ -64,7 +69,9 @@ internal class V2Storage(private val session: () -> StorageSession?) {
                     require(count in 1..(budget - 20).toLong())
                     val data = input.validated { raw(count.toInt()) }
                     input.finish()
-                    output.u32(storage.write(handle, offset, data).toLong())
+                    val written = storage.write(handle, offset, data)
+                    transferred(0, written)
+                    output.u32(written.toLong())
                 }
                 0x32, 0x35 -> {
                     val id = input.validated { id() }

@@ -15,7 +15,6 @@
             </intent-filter>
         </activity>
         <activity android:name=".NotificationPermissionActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <receiver android:name=".PermissionReceiver" android:exported="false" />
         <service android:name=".PlugFSService" android:exported="false" android:foregroundServiceType="connectedDevice" />
     </application>
 </manifest>

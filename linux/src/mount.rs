@@ -17,6 +17,16 @@ const MAX_READ_AHEAD: u32 = 128 * 1024;
 const GENERATION: Generation = Generation(1);
 
 pub fn mount(client: Client, path: &Path, pipeline_reads: bool) -> io::Result<()> {
+    mount_until(client, path, pipeline_reads, None)
+}
+
+pub fn mount_until(
+    client: Client,
+    path: &Path,
+    pipeline_reads: bool,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> io::Result<()> {
+    let cancelled = || stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
     let mut config = Config::default();
     config.n_threads = Some(client.window());
     config.mount_options = vec![
@@ -32,7 +42,7 @@ pub fn mount(client: Client, path: &Path, pipeline_reads: bool) -> io::Result<()
         MountOption::NoExec,
         MountOption::DefaultPermissions,
     ];
-    let mut fs = authorized_fs(client, pipeline_reads)?;
+    let mut fs = authorized_fs(client, pipeline_reads, cancelled)?;
     // Older Android builds return EOPNOTSUPP for this optional query.
     if !fs.client.writable() {
         fs.cache_pages = match fs.empty(0x3e, Vec::new()) {
@@ -41,16 +51,27 @@ pub fn mount(client: Client, path: &Path, pipeline_reads: bool) -> io::Result<()
             Err(error) => return Err(io::Error::from_raw_os_error(error)),
         };
     }
-    if !fs.cache_pages {
+    if !fs.cache_pages && stop.is_none() {
         return fuser::mount2(fs, path, &config);
     }
+    let health_opcode = if fs.cache_pages { 0x3e } else { 0x11 };
     let client = fs.client.clone();
     let parents = Arc::clone(&fs.parents);
     let session = fuser::spawn_mount2(fs, path, &config)?;
     while !session.guard.is_finished() {
         std::thread::sleep(READ_ONLY_TTL);
         if !session.guard.is_finished() {
-            if let Err(error) = client.call(0x3e, Vec::new()) {
+            let health = if cancelled() {
+                Err(libc::EINTR)
+            } else {
+                let body = if health_opcode == 0x11 {
+                    1u64.to_be_bytes().to_vec()
+                } else {
+                    Vec::new()
+                };
+                client.call(health_opcode, body)
+            };
+            if let Err(error) = health {
                 // Lazy unmount alone leaves cached pages readable through open descriptors.
                 let known = parents.lock().unwrap().keys().copied().collect::<Vec<_>>();
                 let notifier = session.notifier();
@@ -61,14 +82,22 @@ pub fn mount(client: Client, path: &Path, pipeline_reads: bool) -> io::Result<()
                 }
                 drop(notifier);
                 session.umount_and_join()?;
-                return Err(io::Error::from_raw_os_error(error));
+                return if cancelled() {
+                    Ok(())
+                } else {
+                    Err(io::Error::from_raw_os_error(error))
+                };
             }
         }
     }
     session.join()
 }
 
-fn authorized_fs(client: Client, pipeline_reads: bool) -> io::Result<AndroidFs> {
+fn authorized_fs(
+    client: Client,
+    pipeline_reads: bool,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<AndroidFs> {
     let read_window = if pipeline_reads {
         client.window().saturating_sub(1).max(1)
     } else {
@@ -85,6 +114,9 @@ fn authorized_fs(client: Client, pipeline_reads: bool) -> io::Result<AndroidFs> 
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut prompted = false;
     loop {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let root = fs.metadata(1).and_then(|root| {
             if fs.client.writable() {
                 fs.empty(0x3b, Vec::new())?;
@@ -117,7 +149,7 @@ fn authorized_fs(client: Client, pipeline_reads: bool) -> io::Result<AndroidFs> 
 
 pub fn bench_storage(client: Client, mib: u32, repeats: u32) -> io::Result<()> {
     const BLOCK: usize = 128 * 1024;
-    let fs = authorized_fs(client, false)?;
+    let fs = authorized_fs(client, false, || false)?;
     let mut buffer: Vec<u8> = (0..BLOCK).map(|i| (i * 13 + (i >> 8) * 31) as u8).collect();
     let blocks = u64::from(mib) * 8;
     for rep in 1..=repeats {

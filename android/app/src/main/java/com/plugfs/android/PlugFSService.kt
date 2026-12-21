@@ -23,6 +23,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 class PlugFSService : Service() {
@@ -33,9 +34,13 @@ class PlugFSService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var storageConnection: StorageAccess.Connection? = null
     private var activeAccessory: UsbAccessory? = null
+    private val usb by lazy { getSystemService(USB_SERVICE) as UsbManager }
     private val detached = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == UsbManager.ACTION_USB_ACCESSORY_DETACHED && intent.usbAccessory() == activeAccessory) disconnect()
+            val accessory = activeAccessory ?: return
+            if (intent.action == UsbManager.ACTION_USB_ACCESSORY_DETACHED &&
+                intent.usbAccessory() == accessory && usb.accessoryList?.contains(accessory) != true
+            ) disconnect()
         }
     }
 
@@ -45,19 +50,18 @@ class PlugFSService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_DISCONNECT) { disconnect(); return START_NOT_STICKY }
+        if (worker?.isAlive == true) return START_NOT_STICKY
         createChannel()
         startForeground(NOTIFICATION_ID, notification("Connecting"))
-        if (intent?.action == ACTION_DISCONNECT) { disconnect(); return START_NOT_STICKY }
         if (intent?.action == ACTION_DEBUG_TCP) {
             if (BuildConfig.DEBUG) startDebugClient(intent.getStringExtra("protocolVersion") ?: "1", intent.getBooleanExtra("adbSocket", false))
             else stopIfIdle(startId)
             return START_NOT_STICKY
         }
         val accessory = intent?.usbAccessory()
-        val manager = getSystemService(USB_SERVICE) as UsbManager
-        if (accessory == null || !manager.hasPermission(accessory)) { stopIfIdle(startId); return START_NOT_STICKY }
-        synchronized(this) { if (worker?.isAlive == true) return START_NOT_STICKY }
-        val opened = try { manager.openAccessory(accessory) } catch (_: SecurityException) { null }
+        if (accessory == null || !usb.hasPermission(accessory) || usb.accessoryList?.contains(accessory) != true) { stopIfIdle(startId); return START_NOT_STICKY }
+        val opened = try { usb.openAccessory(accessory) } catch (_: SecurityException) { null }
         if (opened == null) { stopIfIdle(startId); return START_NOT_STICKY }
         descriptor = opened
         activeAccessory = accessory
@@ -89,6 +93,7 @@ class PlugFSService : Service() {
 
     override fun onDestroy() {
         running = false
+        handler.removeCallbacksAndMessages(null)
         endStorageAccess()
         worker?.interrupt()
         runCatching { debugSocket?.close() }
@@ -117,9 +122,43 @@ class PlugFSService : Service() {
     }
 
     private fun processStream(input: InputStream, output: OutputStream, version: String, connection: StorageAccess.Connection?) {
-        if (version == "2") V2Session(V2Storage { connection?.session }).process(input, output) { running }
-        else protocol.process(input, output) { running }
+        if (version != "2" || connection == null) {
+            protocol.process(input, output) { running }
+            return
+        }
+        val read = AtomicLong()
+        val written = AtomicLong()
+        val status = object : Runnable {
+            private var lastText: String? = null
+
+            override fun run() {
+                if (!running || storageConnection !== connection) return
+                val text = if (connection.session == null) {
+                    "Open PlugFS to approve storage access"
+                } else {
+                    "USB connected · Read ${formatBytes(read.get())} · Wrote ${formatBytes(written.get())}"
+                }
+                if (text != lastText) {
+                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
+                    lastText = text
+                }
+                handler.postDelayed(this, 1000)
+            }
+        }
+        handler.post(status)
+        try {
+            val storage = V2Storage({ received, sent ->
+                read.addAndGet(received.toLong())
+                written.addAndGet(sent.toLong())
+            }) { connection.session }
+            V2Session(storage).process(input, output) { running }
+        } finally {
+            handler.removeCallbacks(status)
+        }
     }
+
+    private fun formatBytes(bytes: Long): String =
+        android.text.format.Formatter.formatShortFileSize(this, bytes)
 
     private fun protocolVersion(accessory: UsbAccessory): String =
         when (val version = accessory.version) {

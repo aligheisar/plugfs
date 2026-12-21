@@ -1,0 +1,8 @@
+[Unit]
+Description=PlugFS connection on USB attachment %i
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/plugfs automount %i
+TimeoutStopSec=30s

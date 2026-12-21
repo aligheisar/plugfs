@@ -222,12 +222,22 @@ are read-only. The private workspace provides exclusive write access.
 
 ## Phase 10 — Plug-and-play
 
-- [ ] Implement event-driven discovery, user daemon, automatic AOA negotiation, mount and unmount.
-- [ ] Improve udev permissions; normal operation must not require root.
-- [ ] Implement reconnect policies and multi-device support.
-- [ ] Handle Android attach/detach, service restrictions and permission denial/revocation.
-- [ ] Improve connection and concurrent progress notifications; preserve disconnect action.
-- [ ] Define mount naming/location and evaluate desktop/GVfs integration.
+- [x] Activate a per-attachment user service from udev for automatic AOA negotiation, mount and unmount.
+- [x] Improve udev permissions; normal operation must not require root.
+- [x] Implement reconnect policies and multi-device support.
+- [x] Handle Android attach/detach, service restrictions and permission denial/revocation.
+- [x] Improve connection and concurrent progress notifications; preserve disconnect action.
+- [x] Define mount naming/location and evaluate desktop/GVfs integration.
+
+See the [plug-and-play setup and reconnect policy](docs/plug-and-play.md).
+A udev add event starts one user service per selected USB attachment.
+The service mounts read-only after Android approval and exits after
+unmounting. Verified udev activation, mount, disconnect cleanup, and
+process exit on the Android 12 USB/IP emulator and the physical Moto
+g84 5G. Prior Phase 10 smoke tests also covered simultaneous mounts,
+file reads and progress counters on both targets, plus storage
+revocation on the emulator. Android’s system USB permission-denial
+dialog was outside these smoke tests.
 
 **Acceptance:** Connecting an authorized phone makes storage available automatically.
 
@@ -320,7 +330,7 @@ This decision applies only to the future filesystem protocol. It does not change
 - [Simulator guide](docs/usb-simulator.md)
 - [Simulator implementation](linux/src/bin/simulator.rs)
 - [Integration tests](tests/simulator-e2e.sh)
-- [udev rules](packaging/udev/99-plugfs.rules)
+- [udev rules](packaging/udev/70-plugfs.rules)
 - [Development commands](justfile)
 
 ## Definition of success

@@ -1,6 +1,8 @@
 use clap::{CommandFactory, Parser, Subcommand};
+mod automount;
 mod bridge;
 mod filesystem;
+mod installation;
 mod mount;
 mod protocol;
 mod raw_bench;
@@ -35,6 +37,21 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Devices,
+    /// Install PlugFS for Android or Linux
+    Install {
+        #[command(subcommand)]
+        target: installation::Install,
+    },
+    /// Remove PlugFS from Android or Linux
+    Uninstall {
+        #[command(subcommand)]
+        target: installation::Uninstall,
+    },
+    /// Mount one USB attachment and exit when its session ends
+    Automount {
+        /// USB topology and device address from the udev event (BUS-PORTS:ADDRESS)
+        attachment: String,
+    },
     /// Mount authorized Android storage in the foreground
     Mount {
         path: PathBuf,
@@ -126,6 +143,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
         None => println!("{}", Cli::command().render_help()),
         Some(Command::Devices) => list_devices()?,
+        Some(Command::Install { target }) => target.run()?,
+        Some(Command::Uninstall { target }) => target.run()?,
+        Some(Command::Automount { attachment }) => automount::run(&attachment)?,
         Some(Command::Mount {
             path,
             debug_bridge,
@@ -303,9 +323,21 @@ fn negotiate_version(
     selector: Option<&str>,
     version: &str,
 ) -> Result<(Device<GlobalContext>, DeviceHandle<GlobalContext>), Box<dyn Error>> {
+    negotiate_selected(selector, version, None)
+}
+
+fn negotiate_selected(
+    selector: Option<&str>,
+    version: &str,
+    expected_address: Option<u8>,
+) -> Result<(Device<GlobalContext>, DeviceHandle<GlobalContext>), Box<dyn Error>> {
     let devices = rusb::devices()?;
-    let accessories = devices
-        .iter()
+    let candidates = || {
+        devices
+            .iter()
+            .filter(|device| expected_address.is_none_or(|address| device.address() == address))
+    };
+    let accessories = candidates()
         .filter(|device| {
             device.device_descriptor().is_ok_and(|desc| {
                 desc.vendor_id() == AOA_VENDOR && ACCESSORY_PIDS.contains(&desc.product_id())
@@ -323,8 +355,7 @@ fn negotiate_version(
     }
 
     let selector = selector.ok_or("No AOA accessory found; select your Android device explicitly with --device BUS-PORTS (see `plugfs devices`)")?;
-    let selected = devices
-        .iter()
+    let selected = candidates()
         .find(|d| d.topology().as_deref() == Some(selector))
         .ok_or_else(|| format!("No USB device at topology {selector}"))?;
     let handle = selected
@@ -384,7 +415,15 @@ fn negotiate_version(
             found
         })
         .ok_or("AOA device did not re-enumerate; reconnect the device and retry")?;
-    let handle = accessory.open().map_err(|e| {
+    let mut opened = accessory.open();
+    for _ in 0..10 {
+        if !matches!(opened, Err(rusb::Error::Access)) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+        opened = accessory.open();
+    }
+    let handle = opened.map_err(|e| {
         format!(
             "AOA re-enumerated but permission denied ({e}); install the udev rule and reconnect"
         )
