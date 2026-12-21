@@ -33,8 +33,20 @@ udev requests a service on initial attach. The port and USB address identify
 that attachment, and the same process follows the switch into AOA mode.
 [systemd device activation](https://www.freedesktop.org/software/systemd/man/latest/systemd.device.html)
 
-Android may ask for permission to open the accessory. Open PlugFS and
-approve storage for that USB connection. The connection service mounts read-only at
+Android may ask for permission to open the accessory. Accept that prompt within
+25 seconds of the host opening the accessory. Then open PlugFS and
+approve storage for that USB connection.
+
+For writable phone storage, tap **Grant all-files access** and enable the
+Android setting for PlugFS. Return to PlugFS and tap **Share phone storage for
+this USB connection (read and write)**. This shares the primary shared storage,
+including Downloads, DCIM and Documents. The Android app directory is excluded.
+Removable SD cards are outside this mount. Use the existing folder approval
+option for a read-only mount. Shared files can also change on the phone, so
+close a file on one side before editing it on the other.
+[Android all-files access](https://developer.android.com/training/data-storage/manage-all-files)
+
+The connection service mounts at
 `$XDG_RUNTIME_DIR/plugfs/BUS-PORTS`. For example, `1-3.2` names port 2 on
 the hub connected to bus 1 port 3. This name describes the port, so it
 changes if you move the phone. Several approved phones on different
@@ -42,17 +54,37 @@ ports can be mounted at once. The service notification opens PlugFS for
 approval and reports cumulative file bytes read and written across
 concurrent operations. Its Disconnect action closes the connection.
 
-Open the mount by path in a terminal, GNOME Files or Dolphin. A bookmark
-to `$XDG_RUNTIME_DIR/plugfs` gives quick access to the active mount
-directories. FUSE already serves these paths to GIO and other desktop
-applications. A GVfs backend would add another I/O implementation and
-provide a GIO-specific URI. Sidebar device discovery could use a volume
-monitor in the future. Phase 10 uses the FUSE path directly.
-[GIO architecture](https://gnome.pages.gitlab.gnome.org/gtk/gio/overview.html)
+## Nemo Devices
 
-Unplugging, ending Android storage access, or stopping the connection
-service unmounts storage and ends that process. Reconnect for a fresh
-udev event and approve again. Authorization has a two-minute deadline.
+Install with `plugfs install linux --nemo` to register the PlugFS volume
+monitor. This requires GVfs and Python GIO bindings. Sign out and back in
+to load the registration in existing desktop apps. Nemo shows the attached
+phone under **Devices** with a phone icon. Use **Unmount** to close the
+filesystem while keeping the USB session available, and **Mount** to reopen
+it. The per-connection process exits when you disconnect the cable or end
+USB access on Android. The desktop volume monitor starts on demand through
+D-Bus.
+
+## Remember a computer
+
+1. Install OpenSSL on Linux. On the first connection, enable **Always open
+   PlugFS** in Android's USB chooser to remember the app association.
+2. Enable Android all-files access for PlugFS. In PlugFS, tap **Trust this
+   computer for shared storage**.
+3. Compare the fingerprint with the **PlugFS computer key** line in
+   `journalctl --user -u 'plugfs@*.service'`. Tap **Trust** when it matches.
+
+PlugFS remembers one computer key and approves primary shared storage on
+subsequent USB connections after that key proves possession. **Forget
+trusted computer** removes trust and ends any active remembered access.
+**End USB access** affects the current session. Authorization has a
+two-minute deadline when the phone needs manual approval.
+
+A trusted computer can connect while the screen is locked when Android
+permits a new USB data connection. Unlock the phone once after a reboot.
+If Android blocks new USB data connections on the lock screen, unlock it
+before connecting.
+[Android USB protection](https://support.google.com/android/answer/16778864)
 
 To repeat the emulator check, add `04e8:6860` to the udev rule and use the
 [USB/IP simulator](usb-simulator.md). Start the simulator, promptly open

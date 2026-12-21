@@ -4,6 +4,7 @@ mod bridge;
 mod filesystem;
 mod installation;
 mod mount;
+mod pairing;
 mod protocol;
 mod raw_bench;
 mod raw_queue;

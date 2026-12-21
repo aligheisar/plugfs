@@ -27,12 +27,14 @@ pub fn mount_until(
     stop: Option<&std::sync::atomic::AtomicBool>,
 ) -> io::Result<()> {
     let cancelled = || stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
+    let automatic = stop.is_some();
+    let mut fs = authorized_fs(client, pipeline_reads, cancelled, automatic)?;
     let mut config = Config::default();
-    config.n_threads = Some(client.window());
+    config.n_threads = Some(fs.client.window());
     config.mount_options = vec![
         MountOption::FSName("plugfs".into()),
         MountOption::Subtype("plugfs".into()),
-        if client.writable() {
+        if fs.client.writable() {
             MountOption::RW
         } else {
             MountOption::RO
@@ -42,7 +44,6 @@ pub fn mount_until(
         MountOption::NoExec,
         MountOption::DefaultPermissions,
     ];
-    let mut fs = authorized_fs(client, pipeline_reads, cancelled)?;
     // Older Android builds return EOPNOTSUPP for this optional query.
     if !fs.client.writable() {
         fs.cache_pages = match fs.empty(0x3e, Vec::new()) {
@@ -97,13 +98,14 @@ fn authorized_fs(
     client: Client,
     pipeline_reads: bool,
     cancelled: impl Fn() -> bool,
+    automatic: bool,
 ) -> io::Result<AndroidFs> {
     let read_window = if pipeline_reads {
         client.window().saturating_sub(1).max(1)
     } else {
         1
     };
-    let fs = AndroidFs {
+    let mut fs = AndroidFs {
         client,
         read_window,
         cache_pages: false,
@@ -119,7 +121,10 @@ fn authorized_fs(
         }
         let root = fs.metadata(1).and_then(|root| {
             if fs.client.writable() {
-                fs.empty(0x3b, Vec::new())?;
+                match fs.empty(0x3b, Vec::new()) {
+                    Err(libc::EACCES | libc::EOPNOTSUPP) if automatic => fs.client.make_read_only(),
+                    result => result?,
+                }
             }
             Ok(root)
         });
@@ -130,7 +135,7 @@ fn authorized_fs(
                 if !prompted {
                     if fs.client.writable() {
                         eprintln!(
-                            "Open PlugFS on Android and share the PlugFS workspace for write access."
+                            "Open PlugFS on Android and approve phone storage or the PlugFS workspace for write access."
                         );
                     } else {
                         eprintln!(
@@ -149,7 +154,7 @@ fn authorized_fs(
 
 pub fn bench_storage(client: Client, mib: u32, repeats: u32) -> io::Result<()> {
     const BLOCK: usize = 128 * 1024;
-    let fs = authorized_fs(client, false, || false)?;
+    let fs = authorized_fs(client, false, || false, false)?;
     let mut buffer: Vec<u8> = (0..BLOCK).map(|i| (i * 13 + (i >> 8) * 31) as u8).collect();
     let blocks = u64::from(mib) * 8;
     for rep in 1..=repeats {

@@ -23,9 +23,9 @@ From the repository root run `just build`, `just test`, `just lint`, `just forma
 After building, run these commands from the repository root:
 
 ```sh
-# Install the Linux CLI, systemd user unit and udev rules.
+# Install the CLI, udev rules, systemd user unit, and optional Nemo integration.
 # Replace the example ID with the phone's normal USB ID from plugfs devices.
-linux/target/debug/plugfs install linux --usb-id 18d1:4e11
+linux/target/debug/plugfs install linux --usb-id 18d1:4e11 --nemo
 
 # Install or update the Android app on a device with USB debugging enabled.
 plugfs install android android/app/build/outputs/apk/debug/app-debug.apk --serial SERIAL

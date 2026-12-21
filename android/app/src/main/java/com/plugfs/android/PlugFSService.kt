@@ -78,7 +78,7 @@ class PlugFSService : Service() {
                 when (version) {
                     "bench" -> RawBenchmark.run(input, output, { running }, { runCatching { opened.close() } })
                     "bench-v2" -> RawBenchmark.framed(input, output) { running }
-                    else -> processStream(input, output, version, connection)
+                    else -> processStream(input, output, version, connection, pairComputer = true)
                 }
             } catch (error: IOException) {
                 Log.i(TAG, "Accessory stream closed", error)
@@ -121,7 +121,13 @@ class PlugFSService : Service() {
         })
     }
 
-    private fun processStream(input: InputStream, output: OutputStream, version: String, connection: StorageAccess.Connection?) {
+    private fun processStream(
+        input: InputStream,
+        output: OutputStream,
+        version: String,
+        connection: StorageAccess.Connection?,
+        pairComputer: Boolean = false,
+    ) {
         if (version != "2" || connection == null) {
             protocol.process(input, output) { running }
             return
@@ -150,7 +156,7 @@ class PlugFSService : Service() {
             val storage = V2Storage({ received, sent ->
                 read.addAndGet(received.toLong())
                 written.addAndGet(sent.toLong())
-            }) { connection.session }
+            }, if (pairComputer) ComputerPairing(this, connection) else null) { connection.session }
             V2Session(storage).process(input, output) { running }
         } finally {
             handler.removeCallbacks(status)

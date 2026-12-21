@@ -1,8 +1,11 @@
 package com.plugfs.android
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -53,6 +56,10 @@ class MainActivity : Activity() {
     }
 
     private fun launchNotificationPrompt() {
-        startActivity(Intent(this, NotificationPermissionActivity::class.java))
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            startActivity(Intent(this, NotificationPermissionActivity::class.java))
+        }
     }
 }

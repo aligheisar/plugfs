@@ -3,6 +3,7 @@ use std::error::Error;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread;
@@ -70,14 +71,61 @@ pub fn run(attachment: &str) -> Result<(), Box<dyn Error>> {
         }
     }
     tracing::info!(device = port, path = %path.display(), "Waiting for Android storage approval");
-    let result = filesystem::with_client(
-        BulkTransport::new(&handle, input, output, packet),
-        false,
-        crate::protocol::MAX_V2_FRAME as u32,
-        |client| mount::mount_until(client, &path, false, Some(&STOP)),
-    );
+    let socket_path = root.join(format!("{port}.control"));
+    let result = (|| {
+        let control = UnixDatagram::bind(&socket_path)?;
+        let result = filesystem::with_automount_client(
+            BulkTransport::new(&handle, input, output, packet)
+                .with_handshake_timeout(Duration::from_secs(25)),
+            crate::protocol::MAX_V2_FRAME as u32,
+            |client| {
+                if let Err(error) = crate::pairing::authenticate(&client) {
+                    tracing::warn!(%error, "Computer pairing unavailable for this connection");
+                }
+                serve_mounts(client, &path, &control)
+            },
+        );
+        let cleanup = fs::remove_file(socket_path);
+        result.and(cleanup)
+    })();
     let cleanup = fs::remove_dir(path);
     result?;
     cleanup?;
+    Ok(())
+}
+
+fn serve_mounts(client: filesystem::Client, path: &Path, control: &UnixDatagram) -> io::Result<()> {
+    while !STOP.load(Relaxed) {
+        // Discard requests that arrived while an earlier mount was already being prepared.
+        control.set_nonblocking(true)?;
+        let mut request = [0; 16];
+        // Bound the drain so a client cannot starve the filesystem.
+        for _ in 0..32 {
+            if control.recv(&mut request).is_err() {
+                break;
+            }
+        }
+        mount::mount_until(client.clone(), path, false, Some(&STOP))?;
+        control.set_nonblocking(false)?;
+        control.set_read_timeout(Some(Duration::from_secs(1)))?;
+        while !STOP.load(Relaxed) {
+            // Keep the authorized accessory session available for remount while attached.
+            client
+                .call(0x11, 1u64.to_be_bytes().to_vec())
+                .map_err(io::Error::from_raw_os_error)?;
+            match control.recv(&mut request) {
+                Ok(length) if &request[..length] == b"mount" => break,
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
     Ok(())
 }

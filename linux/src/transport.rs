@@ -16,6 +16,7 @@ pub trait BatchTransport: crate::session::SessionTransport + Send {
 }
 
 pub struct BulkTransport<'a> {
+    handshake_deadline: Option<Instant>,
     reader: BulkReader<'a>,
     writer: BulkWriter<'a>,
 }
@@ -44,6 +45,7 @@ impl<'a> BulkTransport<'a> {
         packet_size: usize,
     ) -> Self {
         Self {
+            handshake_deadline: None,
             reader: BulkReader {
                 handle,
                 input,
@@ -61,13 +63,24 @@ impl<'a> BulkTransport<'a> {
         }
     }
 
+    pub fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
+        self.handshake_deadline = Some(Instant::now() + timeout);
+        self
+    }
+
     pub fn send_frame(&mut self, payload: &[u8]) -> io::Result<()> {
-        self.writer
-            .send_until(payload, Instant::now() + Duration::from_secs(5))
+        self.writer.send_until(
+            payload,
+            self.handshake_deadline
+                .unwrap_or_else(|| Instant::now() + Duration::from_secs(5)),
+        )
     }
 
     pub fn receive_frame(&mut self) -> io::Result<Vec<u8>> {
-        self.reader.receive_frame()
+        match self.handshake_deadline.take() {
+            Some(deadline) => self.reader.receive_until(deadline),
+            None => self.reader.receive_frame(),
+        }
     }
 }
 

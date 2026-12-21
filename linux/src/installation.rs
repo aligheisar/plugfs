@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 
 const ANDROID_PACKAGE: &str = "com.plugfs.android";
 const INSTALLED_CLI: &str = "# PlugFS installed CLI: ";
+const NEMO_MONITOR: &str = include_str!("../../packaging/gvfs/plugfs-volume-monitor.py");
+const NEMO_UNIT: &str = "plugfs-volume-monitor.service";
 const UNIT: &str = include_str!("../../packaging/systemd/plugfs@.service");
 const UDEV_RULES: &str = include_str!("../../packaging/udev/70-plugfs.rules");
 
@@ -26,6 +28,9 @@ pub enum Install {
         /// Normal-mode USB VID:PID to enable automount for (repeat for more devices)
         #[arg(long = "usb-id", value_parser = usb_id)]
         usb_ids: Vec<(u16, u16)>,
+        /// Register PlugFS phones in Nemo and other GVfs file managers
+        #[arg(long)]
+        nemo: bool,
     },
 }
 
@@ -55,7 +60,11 @@ impl Install {
                 }
                 check_status(adb(serial).args(["install", "-r"]).arg(apk), "adb")
             }
-            Self::Linux { bin_dir, usb_ids } => install_linux(bin_dir, &usb_ids),
+            Self::Linux {
+                bin_dir,
+                usb_ids,
+                nemo,
+            } => install_linux(bin_dir, &usb_ids, nemo),
         }
     }
 }
@@ -85,7 +94,7 @@ fn usb_id(value: &str) -> Result<(u16, u16), String> {
         .ok_or_else(|| "expected a USB ID in four-digit hexadecimal VID:PID format".into())
 }
 
-fn install_linux(bin_dir: Option<PathBuf>, usb_ids: &[(u16, u16)]) -> io::Result<()> {
+fn install_linux(bin_dir: Option<PathBuf>, usb_ids: &[(u16, u16)], nemo: bool) -> io::Result<()> {
     let (unit_path, rule_path) = setup_paths()?;
     let destination = linux_path(bin_dir)?;
     let source = std::env::current_exe()?.canonicalize()?;
@@ -108,6 +117,17 @@ fn install_linux(bin_dir: Option<PathBuf>, usb_ids: &[(u16, u16)]) -> io::Result
         systemctl().arg("show-environment").stdout(Stdio::null()),
         "systemctl",
     )?;
+    if nemo {
+        check_status(
+            Command::new("/usr/bin/python3").args(["-c", "from gi.repository import Gio, GLib"]),
+            "Python GIO bindings",
+        )?;
+        if !Path::new("/usr/share/gvfs/remote-volume-monitors").is_dir() {
+            return Err(io::Error::other(
+                "Install GVfs before enabling Nemo integration",
+            ));
+        }
+    }
     check_status(Command::new("sudo").arg("-v"), "sudo")?;
 
     if destination != source {
@@ -132,24 +152,10 @@ fn install_linux(bin_dir: Option<PathBuf>, usb_ids: &[(u16, u16)]) -> io::Result
                 r#"ACTION=="add", SUBSYSTEM=="usb", ENV{{DEVTYPE}}=="usb_device", ATTR{{idVendor}}=="{vendor:04x}", ATTR{{idProduct}}=="{product:04x}", MODE="0660", TAG+="uaccess", TAG+="systemd", ENV{{SYSTEMD_USER_WANTS}}+="plugfs@%k:$attr{{devnum}}.service""#
             ).expect("writing to a String cannot fail");
         }
-        let mut writer = Command::new("sudo")
-            .arg("tee")
-            .arg(&rule_path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()?;
-        let written = writer
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(rules.as_bytes());
-        let status = writer.wait()?;
-        written?;
-        if !status.success() {
-            return Err(io::Error::other(format!(
-                "Writing udev rules failed with {status}"
-            )));
-        }
+        write_system_file(&rule_path, &rules)?;
+    }
+    if nemo {
+        install_nemo(unit_path.parent().expect("unit directory"))?;
     }
     reload_udev()?;
     println!(
@@ -186,6 +192,7 @@ fn uninstall_linux(bin_dir: Option<PathBuf>) -> io::Result<()> {
     if unit.is_some() {
         check_status(systemctl().args(["stop", "plugfs@*.service"]), "systemctl")?;
     }
+    uninstall_nemo(unit_path.parent().expect("unit directory"))?;
     remove_if_present(&destination)?;
     if unit.is_some() {
         remove_if_present(&unit_path)?;
@@ -206,6 +213,102 @@ fn uninstall_linux(bin_dir: Option<PathBuf>) -> io::Result<()> {
         }
     }
     println!("Removed PlugFS from {}", destination.display());
+    Ok(())
+}
+
+fn nemo_paths() -> io::Result<(PathBuf, PathBuf, String)> {
+    let directory = crate::pairing::data_directory()?;
+    let data = directory.parent().expect("user data directory");
+    let name = format!("org.plugfs.VolumeMonitor.User{}", unsafe {
+        libc::geteuid()
+    });
+    let service = data.join("dbus-1/services").join(format!("{name}.service"));
+    Ok((directory.join("volume-monitor.py"), service, name))
+}
+
+fn install_nemo(units: &Path) -> io::Result<()> {
+    let (script, service, name) = nemo_paths()?;
+    let path = script
+        .to_str()
+        .filter(|path| !path.chars().any(char::is_control))
+        .ok_or_else(|| {
+            io::Error::other("The Nemo monitor path must be UTF-8 without control characters")
+        })?;
+    let quoted = path.replace('\\', r"\\").replace('"', r#"\""#);
+    let systemd_path = quoted.replace('%', "%%");
+    crate::pairing::private_data_directory()?;
+    std::fs::create_dir_all(service.parent().expect("D-Bus service directory"))?;
+    std::fs::write(&script, NEMO_MONITOR)?;
+    std::fs::write(
+        units.join(NEMO_UNIT),
+        format!(
+            "[Unit]\nDescription=PlugFS desktop volume monitor\n[Service]\nType=dbus\nBusName={name}\nExecStart=:/usr/bin/python3 \"{systemd_path}\"\n"
+        ),
+    )?;
+    std::fs::write(
+        service,
+        format!(
+            "[D-BUS Service]\nName={name}\nExec=/usr/bin/python3 \"{quoted}\"\nSystemdService={NEMO_UNIT}\n"
+        ),
+    )?;
+    let descriptor = format!(
+        "[RemoteVolumeMonitor]\nName=GProxyVolumeMonitorPlugFS{}\nDBusName={name}\nIsNative=false\n",
+        unsafe { libc::geteuid() }
+    );
+    write_system_file(&nemo_descriptor(&name), &descriptor)?;
+    check_status(systemctl().arg("daemon-reload"), "systemctl")?;
+    println!(
+        "Nemo integration installed. Sign out and back in to reload GVfs monitor registrations."
+    );
+    Ok(())
+}
+
+fn uninstall_nemo(units: &Path) -> io::Result<()> {
+    let (script, service, name) = nemo_paths()?;
+    let unit = units.join(NEMO_UNIT);
+    if unit.try_exists()? {
+        check_status(systemctl().args(["stop", NEMO_UNIT]), "systemctl")?;
+        remove_if_present(&unit)?;
+        check_status(systemctl().arg("daemon-reload"), "systemctl")?;
+    }
+    remove_if_present(&service)?;
+    remove_if_present(&script)?;
+    let descriptor = nemo_descriptor(&name);
+    if descriptor.try_exists()? {
+        check_status(
+            Command::new("sudo")
+                .args(["rm", "-f", "--"])
+                .arg(descriptor),
+            "sudo",
+        )?;
+    }
+    Ok(())
+}
+
+fn nemo_descriptor(name: &str) -> PathBuf {
+    Path::new("/usr/share/gvfs/remote-volume-monitors").join(format!("{name}.monitor"))
+}
+
+fn write_system_file(path: &Path, contents: &str) -> io::Result<()> {
+    let mut writer = Command::new("sudo")
+        .arg("tee")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let written = writer
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(contents.as_bytes());
+    let status = writer.wait()?;
+    written?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "Writing {} failed with {status}",
+            path.display()
+        )));
+    }
     Ok(())
 }
 

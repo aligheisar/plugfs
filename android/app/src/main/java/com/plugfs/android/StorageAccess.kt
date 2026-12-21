@@ -2,6 +2,7 @@ package com.plugfs.android
 
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import java.io.File
 
 /** One approval window per physical v2 connection. Kept only in this process. */
@@ -9,6 +10,9 @@ internal object StorageAccess {
     class Connection internal constructor() {
         @Volatile
         internal var authorized = false
+        @Volatile
+        internal var computer: String? = null
+        internal var remembered = false
         @Volatile
         internal var session: StorageSession? = null
     }
@@ -46,6 +50,50 @@ internal object StorageAccess {
         connection.session = session
         connection.authorized = true
         return true
+    }
+
+    @Suppress("DEPRECATION")
+    @Synchronized
+    fun approveSharedStorage(connection: Connection): Boolean {
+        if (current !== connection || connection.session != null || !Environment.isExternalStorageManager()) {
+            return false
+        }
+        val tree = WorkspaceStorageTree(Environment.getExternalStorageDirectory(), Environment::isExternalStorageManager)
+        connection.session = StorageSession(tree, writable = true) { connection.authorized }
+        connection.authorized = true
+        return true
+    }
+
+    @Synchronized
+    fun verifiedComputer(context: Context, connection: Connection, fingerprint: String) {
+        if (current !== connection) throw SecurityException("USB connection ended")
+        connection.computer = fingerprint
+        if (trustedComputer(context) == fingerprint && connection.session == null) {
+            try {
+                connection.remembered = approveSharedStorage(connection)
+            } catch (_: java.io.IOException) {
+                // Storage may be unavailable until Android unlocks it.
+            }
+        }
+    }
+
+    fun trustedComputer(context: Context): String? =
+        context.getSharedPreferences("trusted-computer", Context.MODE_PRIVATE).getString("fingerprint", null)
+
+    @Synchronized
+    fun trustComputer(context: Context, connection: Connection, fingerprint: String): Boolean {
+        if (connection.computer != fingerprint || !approveSharedStorage(connection)) return false
+        connection.remembered = true
+        context.getSharedPreferences("trusted-computer", Context.MODE_PRIVATE)
+            .edit().putString("fingerprint", fingerprint).apply()
+        return true
+    }
+
+    @Synchronized
+    fun forgetComputer(context: Context): StorageSession? {
+        context.getSharedPreferences("trusted-computer", Context.MODE_PRIVATE)
+            .edit().remove("fingerprint").apply()
+        return current?.takeIf { it.remembered }?.let(::end)
     }
 
     @Synchronized
